@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0c3a44" />
+  <title>VAPENSA Campo</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- TOP BAR -->
+    <header class="topbar">
+      <div class="topbar-row">
+        <div class="brand">
+          <div class="brand-icon">V</div>
+          <div>
+            <div class="brand-title">VAPENSA Campo</div>
+            <div class="brand-sub" id="metaSub">Conectando...</div>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button class="sync-pill" id="lockBtn" title="Vista privada" aria-label="Vista privada" style="padding:5px 8px;">🔒</button>
+          <button class="sync-pill" id="syncBtn" title="Sincronizar con Google Sheets">
+            <span class="dot" id="netDot"></span>
+            <span id="syncText">Sincronizar</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="plant-bar" id="plantBarWrap">
+        <button class="plant-trigger" id="openPlantModalBtn">
+          <div style="min-width:0;">
+            <div class="plant-trigger-name" id="activePlantName">Sin conexión inicial</div>
+            <div class="plant-trigger-meta" id="activePlantMeta">Configura tu enlace privado para descargar la BD</div>
+          </div>
+          <span class="plant-chevron">Cambiar ▾</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- MAIN CONTENT -->
+    <main class="main" id="mainView"></main>
+
+    <!-- BOTTOM NAVIGATION -->
+    <nav class="bottom-nav" id="bottomNav">
+      <button class="nav-btn active" data-tab="tendencias">
+        <span class="nav-ico">📈</span>
+        <span>Tendencias</span>
+      </button>
+      <button class="nav-btn" data-tab="visita">
+        <span class="nav-ico">📝</span>
+        <span>Visita</span>
+      </button>
+      <button class="nav-btn" data-tab="cliente">
+        <span class="nav-ico">🏭</span>
+        <span>Cliente</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- PLANT SELECTOR MODAL -->
+  <div class="modal-backdrop hidden" id="plantModal">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <strong id="plantModalTitle">Seleccionar cliente / planta</strong>
+        <button class="btn btn-sm" style="background:rgba(255,255,255,0.18);color:#fff;" id="closePlantModalBtn">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="search" id="plantSearchInput" class="input-text" placeholder="Buscar planta, corporativo o región..." style="margin-bottom:8px;" />
+        <div class="chip-row" id="regionFilterRow"></div>
+        <div id="plantListContainer"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- GENERIC MODAL -->
+  <div class="modal-backdrop hidden" id="genericModal">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <strong id="genericModalTitle">Detalle</strong>
+        <button class="btn btn-sm" style="background:rgba(255,255,255,0.18);color:#fff;" id="closeGenericModalBtn">✕</button>
+      </div>
+      <div class="modal-body" id="genericModalBody"></div>
+    </div>
+  </div>
+
+  <!-- TOAST -->
+  <div class="toast" id="toast"></div>
+
+  <!-- DEDICATED PRINT / PDF AREA -->
+  <div id="printArea" class="print-area"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

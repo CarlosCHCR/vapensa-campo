@@ -1,0 +1,17 @@
+{
+  "name": "VAPENSA Campo — Tendencias y Visitas",
+  "short_name": "VAPENSA Campo",
+  "description": "Consulta offline de tendencias físico-químicas y registro rápido de visitas técnicas en planta.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0c3a44",
+  "theme_color": "#0c3a44",
+  "lang": "es-CR",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='40' fill='%230c3a44'/%3E%3Cpath d='M96 34 C96 34 48 92 48 124 a48 48 0 0 0 96 0 C144 92 96 34 96 34z' fill='%230b6e79'/%3E%3Cpath d='M96 54 C96 54 64 98 64 122 a32 32 0 0 0 64 0 C128 98 96 54 96 54z' fill='%2338bdf8' opacity='0.35'/%3E%3Ctext x='96' y='138' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='44' fill='white'%3EV%3C/text%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml"
+    }
+  ]
+}
