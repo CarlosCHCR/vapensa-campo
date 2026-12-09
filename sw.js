@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vapensa-campo-app-v1';
+const CACHE_NAME = 'vapensa-campo-app-v2';
 const ASSETS = [
   './',
   './index.html',

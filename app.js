@@ -12,6 +12,7 @@
   const STORAGE_ORDER = 'vapensa_campo_eq_order_v1';
   const STORAGE_CFG = 'vapensa_campo_cfg_v1';
   const STORAGE_DIRTY_ORDERS = 'vapensa_campo_dirty_orders_v1';
+  const STORAGE_DRAFTS = 'vapensa_campo_drafts_v1';
   const IDB_NAME = 'vapensa_campo_idb_v1';
   const IDB_STORE = 'kv';
 
@@ -63,6 +64,66 @@
   }
   function saveDirtyOrders(obj) {
     try { localStorage.setItem(STORAGE_DIRTY_ORDERS, JSON.stringify(obj)); } catch {}
+  }
+
+  function loadStoredDrafts() {
+    try { return JSON.parse(localStorage.getItem(STORAGE_DRAFTS) || '{}'); } catch { return {}; }
+  }
+  function saveDraft(plantId) {
+    try {
+      const all = loadStoredDrafts();
+      if (state.visitDrafts[plantId]) {
+        all[plantId] = state.visitDrafts[plantId];
+        localStorage.setItem(STORAGE_DRAFTS, JSON.stringify(all));
+      }
+    } catch {}
+  }
+  function clearStoredDraft(plantId) {
+    try {
+      const all = loadStoredDrafts();
+      delete all[plantId];
+      localStorage.setItem(STORAGE_DRAFTS, JSON.stringify(all));
+    } catch {}
+  }
+
+  function normRegion(r) {
+    return (r || '').replace(/_/g, ' ').trim();
+  }
+
+  // Only these equipment types use chemical tanks / dosing pumps
+  function equipoUsaDosificadora(tipo) {
+    const t = (tipo || '').toLowerCase();
+    return (
+      t.includes('caldera') ||
+      t.includes('torre') ||
+      t.includes('condensador') ||
+      t.includes('ósmosis') ||
+      t.includes('osmosis') ||
+      t.includes('clarificador')
+    );
+  }
+
+  function plantUsesDosing(eqs) {
+    return (eqs || []).some((e) => equipoUsaDosificadora(e.tipo));
+  }
+
+  function suggestedDosingSystems(eqs) {
+    const list = [];
+    const seen = new Set();
+    (eqs || []).forEach((e) => {
+      const t = (e.tipo || '').toLowerCase();
+      let label = '';
+      if (t.includes('caldera')) label = 'Caldera — Tanque químicos';
+      else if (t.includes('torre')) label = 'Torre — Tanque químicos';
+      else if (t.includes('condensador')) label = 'Condensador — Tanque químicos';
+      else if (t.includes('ósmosis') || t.includes('osmosis')) label = 'Ósmosis — Antiincrustante';
+      else if (t.includes('clarificador')) label = 'Clarificador — Coagulante / Floculante';
+      if (label && !seen.has(label)) {
+        seen.add(label);
+        list.push(label);
+      }
+    });
+    return list;
   }
 
   // Core field templates per Tipo_Equipo (based on Carlos's REAL Google Calendar visits!)
@@ -354,9 +415,37 @@
 
   function getOrCreateDraft(plantId) {
     if (state.visitDrafts[plantId]) return state.visitDrafts[plantId];
+    const eqs = DATA.equipos[plantId] || [];
+
+    // Restore autosaved draft from localStorage if exists
+    const stored = loadStoredDrafts()[plantId];
+    if (stored && typeof stored === 'object') {
+      stored.equipos = stored.equipos || {};
+      eqs.forEach((eq) => {
+        if (!stored.equipos[eq.id]) {
+          stored.equipos[eq.id] = { estado: 'Operación', vals: {}, units: {}, extras: [], nota: '' };
+        }
+      });
+      if (!Array.isArray(stored.dosificacion)) stored.dosificacion = [];
+      if (!Array.isArray(stored.inventario)) stored.inventario = [];
+      state.visitDrafts[plantId] = stored;
+      return stored;
+    }
+
     const ref = getLatestVisitRef(plantId);
     const today = new Date();
     const isoToday = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+
+    const usesDosing = plantUsesDosing(eqs);
+    let initDosif = [];
+    if (ref?.dosificacion && ref.dosificacion.length) {
+      initDosif = ref.dosificacion.map((d) => ({ sistema: d.sistema, nivel: '', bomba: '', refNivel: d.nivel, refBomba: d.bomba }));
+    } else if (usesDosing) {
+      const sugg = suggestedDosingSystems(eqs);
+      initDosif = (sugg.length ? sugg : ['Tanque químicos 1']).map((s) => ({
+        sistema: s, nivel: '', bomba: '', refNivel: '', refBomba: '',
+      }));
+    }
 
     const draft = {
       fecha: isoToday,
@@ -369,10 +458,8 @@
         rocio: '',
         autoStatus: '',
       },
-      equipos: {}, // eqId -> { estado, vals: {}, units: {}, extras: [{var, val, unidad}], nota }
-      dosificacion: ref?.dosificacion
-        ? ref.dosificacion.map((d) => ({ sistema: d.sistema, nivel: '', bomba: '', refNivel: d.nivel, refBomba: d.bomba }))
-        : [{ sistema: 'Tanque químicos', nivel: '', bomba: '', refNivel: '', refBomba: '' }],
+      equipos: {},
+      dosificacion: initDosif,
       inventario: ref?.inventario
         ? ref.inventario.map((i) => ({
             producto: i.producto,
@@ -386,7 +473,6 @@
       pendientes: '',
     };
 
-    const eqs = DATA.equipos[plantId] || [];
     eqs.forEach((eq) => {
       const refEq = findRefEquipo(ref, eq.nombre);
       draft.equipos[eq.id] = {
@@ -1279,31 +1365,47 @@
         </div>`;
     });
 
-    // C. QUÍMICOS Y DOSIFICADORAS
+    // C. QUÍMICOS Y DOSIFICADORAS (solo visible si la planta tiene equipos con dosificación o si ya se agregó un tanque)
+    const showDosifSection = plantUsesDosing(eqs) || draft.dosificacion.length > 0;
+    if (showDosifSection) {
+      html += `
+        <div class="section-title">
+          <span>Químicos y dosificadoras (${draft.dosificacion.length})</span>
+          <button type="button" class="btn btn-soft btn-sm" id="addDosifBtn">+ Tanque</button>
+        </div>
+        <div class="card">
+          ${draft.dosificacion.length === 0
+            ? `<div style="font-size:13.5px;color:var(--text-muted);text-align:center;padding:6px 0;">
+                Sin tanques agregados. Toca <b>+ Tanque</b> para agregar de 1 hasta 5+ tanques de químicos.
+              </div>`
+            : draft.dosificacion.map((d, idx) => `
+              <div style="padding-bottom:10px;margin-bottom:10px;border-bottom:${idx < draft.dosificacion.length - 1 ? '1px dashed #e2ecef' : 'none'};">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
+                  <input type="text" class="input-text" style="font-weight:700;padding:7px 9px;border-color:#e2ecef;"
+                    value="${escHtml(d.sistema)}" data-dosif-idx="${idx}" data-dfield="sistema" placeholder="Tanque / Producto (ej. Caldera T1 - Vapen 320)" />
+                  <button type="button" class="btn btn-sm" style="background:transparent;color:#b91c1c;" data-del-dosif="${idx}" title="Quitar tanque">✕</button>
+                </div>
+                <div class="form-grid-2">
+                  <input type="text" class="input-text" style="padding:7px 9px;"
+                    value="${escHtml(d.nivel)}" placeholder="${escHtml(d.refNivel ? 'Nivel ant: ' + d.refNivel : 'Nivel tanque (% o L)')}"
+                    data-dosif-idx="${idx}" data-dfield="nivel" />
+                  <input type="text" class="input-text" style="padding:7px 9px;"
+                    value="${escHtml(d.bomba)}" placeholder="${escHtml(d.refBomba ? 'Bomba ant: ' + d.refBomba : 'Dosificadora (%)')}"
+                    data-dosif-idx="${idx}" data-dfield="bomba" />
+                </div>
+              </div>
+            `).join('')}
+        </div>`;
+    } else {
+      html += `
+        <div style="margin:10px 0;">
+          <button type="button" class="btn btn-soft btn-sm" id="addDosifBtn" style="width:100%;">
+            + Agregar tanque químico / dosificadora (opcional)
+          </button>
+        </div>`;
+    }
+
     html += `
-      <div class="section-title">
-        <span>Químicos y dosificadoras</span>
-        <button type="button" class="btn btn-soft btn-sm" id="addDosifBtn">+ Sistema</button>
-      </div>
-      <div class="card">
-        ${draft.dosificacion.map((d, idx) => `
-          <div style="padding-bottom:9px;margin-bottom:9px;border-bottom:${idx < draft.dosificacion.length - 1 ? '1px dashed #e2ecef' : 'none'};">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
-              <input type="text" class="input-text" style="font-weight:700;padding:5px 8px;font-size:12.5px;border-color:#e2ecef;"
-                value="${escHtml(d.sistema)}" data-dosif-idx="${idx}" data-dfield="sistema" placeholder="Sistema / Producto" />
-              ${draft.dosificacion.length > 1 ? `<button type="button" class="btn btn-sm" style="background:transparent;color:#b91c1c;" data-del-dosif="${idx}">✕</button>` : ''}
-            </div>
-            <div class="form-grid-2">
-              <input type="text" class="input-text" style="font-size:12.5px;padding:6px 8px;"
-                value="${escHtml(d.nivel)}" placeholder="${escHtml(d.refNivel ? 'Nivel ant: ' + d.refNivel : 'Nivel tanque (% o L)')}"
-                data-dosif-idx="${idx}" data-dfield="nivel" />
-              <input type="text" class="input-text" style="font-size:12.5px;padding:6px 8px;"
-                value="${escHtml(d.bomba)}" placeholder="${escHtml(d.refBomba ? 'Bomba ant: ' + d.refBomba : 'Dosificadora (%)')}"
-                data-dosif-idx="${idx}" data-dfield="bomba" />
-            </div>
-          </div>
-        `).join('')}
-      </div>
 
       <!-- D. INVENTARIO HISTÓRICO DE QUÍMICOS -->
       <div class="section-title">
@@ -1363,26 +1465,29 @@
       </div>
 
       <!-- F. BOTONES FINALES -->
+      <div style="font-size:12px;color:var(--ok-fg);text-align:center;margin-top:8px;font-weight:600;">
+        ✓ Borrador guardado automáticamente en este dispositivo mientras escribes
+      </div>
       <div class="action-bar">
         <button type="button" class="btn btn-soft" id="copyCalendarBtn">📋 Copiar Calendar</button>
-        <button type="button" class="btn btn-primary" id="saveVisitBtn">💾 Guardar Offline</button>
+        <button type="button" class="btn btn-primary" id="saveVisitBtn">💾 Finalizar visita</button>
       </div>
     `;
 
     container.innerHTML = html;
 
-    // Bind header inputs
-    document.getElementById('vFecha').onchange = (e) => (draft.fecha = e.target.value);
-    document.getElementById('vAtendio').oninput = (e) => (draft.atendio = e.target.value);
-    document.getElementById('l15Yes').onclick = () => { draft.l15 = true; render(); };
-    document.getElementById('l15No').onclick = () => { draft.l15 = false; render(); };
+    // Bind header inputs (with continuous autosave)
+    document.getElementById('vFecha').onchange = (e) => { draft.fecha = e.target.value; saveDraft(plant.id); };
+    document.getElementById('vAtendio').oninput = (e) => { draft.atendio = e.target.value; saveDraft(plant.id); };
+    document.getElementById('l15Yes').onclick = () => { draft.l15 = true; saveDraft(plant.id); render(); };
+    document.getElementById('l15No').onclick = () => { draft.l15 = false; saveDraft(plant.id); render(); };
 
     // Bind weather
-    document.getElementById('wCond').onchange = (e) => (draft.clima.cond = e.target.value);
-    document.getElementById('wTemp').oninput = (e) => (draft.clima.temp = e.target.value);
-    document.getElementById('wHum').oninput = (e) => (draft.clima.hum = e.target.value);
-    document.getElementById('wRocio').oninput = (e) => (draft.clima.rocio = e.target.value);
-    document.getElementById('fetchWeatherBtn').onclick = () => fetchAutoWeather(draft);
+    document.getElementById('wCond').onchange = (e) => { draft.clima.cond = e.target.value; saveDraft(plant.id); };
+    document.getElementById('wTemp').oninput = (e) => { draft.clima.temp = e.target.value; saveDraft(plant.id); };
+    document.getElementById('wHum').oninput = (e) => { draft.clima.hum = e.target.value; saveDraft(plant.id); };
+    document.getElementById('wRocio').oninput = (e) => { draft.clima.rocio = e.target.value; saveDraft(plant.id); };
+    document.getElementById('fetchWeatherBtn').onclick = () => fetchAutoWeather(draft, plant.id);
 
     // Bind equipment reorder
     const reorderBtn = document.getElementById('toggleReorderBtn');
@@ -1437,6 +1542,7 @@
     container.querySelectorAll('[data-eq-estado]').forEach((btn) => {
       btn.onclick = () => {
         draft.equipos[btn.dataset.eqEstado].estado = btn.dataset.val;
+        saveDraft(plant.id);
         render();
       };
     });
@@ -1446,6 +1552,7 @@
         const eqId = el.dataset.eqField;
         const fid = el.dataset.fid;
         draft.equipos[eqId].vals[fid] = e.target.value;
+        saveDraft(plant.id);
         // Live visual limit highlight without full re-render
         const eq = eqs.find((x) => x.id === eqId);
         const fam = familyForTipo(eq?.tipo);
@@ -1466,16 +1573,18 @@
     container.querySelectorAll('[data-eq-unit]').forEach((el) => {
       el.onchange = (e) => {
         draft.equipos[el.dataset.eqUnit].units[el.dataset.fid] = e.target.value;
+        saveDraft(plant.id);
       };
     });
 
     container.querySelectorAll('[data-eq-nota]').forEach((el) => {
-      el.oninput = (e) => (draft.equipos[el.dataset.eqNota].nota = e.target.value);
+      el.oninput = (e) => { draft.equipos[el.dataset.eqNota].nota = e.target.value; saveDraft(plant.id); };
     });
 
     container.querySelectorAll('[data-extra-val]').forEach((el) => {
       el.oninput = (e) => {
         draft.equipos[el.dataset.extraVal].extras[Number(el.dataset.idx)].val = e.target.value;
+        saveDraft(plant.id);
       };
     });
 
@@ -1483,6 +1592,7 @@
       el.onclick = (e) => {
         e.preventDefault();
         draft.equipos[el.dataset.delExtra].extras.splice(Number(el.dataset.idx), 1);
+        saveDraft(plant.id);
         render();
       };
     });
@@ -1503,16 +1613,20 @@
     container.querySelectorAll('[data-dosif-idx]').forEach((el) => {
       el.oninput = (e) => {
         draft.dosificacion[Number(el.dataset.dosifIdx)][el.dataset.dfield] = e.target.value;
+        saveDraft(plant.id);
       };
     });
     container.querySelectorAll('[data-del-dosif]').forEach((btn) => {
       btn.onclick = () => {
         draft.dosificacion.splice(Number(btn.dataset.delDosif), 1);
+        saveDraft(plant.id);
         render();
       };
     });
     document.getElementById('addDosifBtn').onclick = () => {
-      draft.dosificacion.push({ sistema: '', nivel: '', bomba: '', refNivel: '', refBomba: '' });
+      const nextNum = draft.dosificacion.length + 1;
+      draft.dosificacion.push({ sistema: `Tanque químicos ${nextNum}`, nivel: '', bomba: '', refNivel: '', refBomba: '' });
+      saveDraft(plant.id);
       render();
     };
 
@@ -1520,13 +1634,14 @@
     container.querySelectorAll('[data-inv-idx]').forEach((el) => {
       el.oninput = (e) => {
         draft.inventario[Number(el.dataset.invIdx)].hoy = e.target.value;
+        saveDraft(plant.id);
       };
     });
     document.getElementById('addInvBtn').onclick = () => openAddProductModal(draft);
 
     // Bind reactivos / pendientes
-    document.getElementById('vReactivos').oninput = (e) => (draft.reactivos = e.target.value);
-    document.getElementById('vPendientes').oninput = (e) => (draft.pendientes = e.target.value);
+    document.getElementById('vReactivos').oninput = (e) => { draft.reactivos = e.target.value; saveDraft(plant.id); };
+    document.getElementById('vPendientes').oninput = (e) => { draft.pendientes = e.target.value; saveDraft(plant.id); };
 
     // Bind actions
     document.getElementById('copyCalendarBtn').onclick = () => openCalendarModal(buildCalendarSummary(plant, eqs, draft));
@@ -1534,7 +1649,7 @@
   }
 
   // Automatic Weather via Open-Meteo (free, no API key)
-  async function fetchAutoWeather(draft) {
+  async function fetchAutoWeather(draft, plantId = null) {
     const lbl = document.getElementById('weatherStatusLbl');
     if (lbl) lbl.textContent = 'Obteniendo ubicación y clima actual...';
 
@@ -1569,6 +1684,7 @@
       draft.clima.hum = String(Math.round(cur.relative_humidity_2m));
       draft.clima.rocio = String(Math.round(cur.dew_point_2m));
       draft.clima.autoStatus = `Actualizado (${coords.label}) · ${new Date().toLocaleTimeString('es-CR', { hour: '2-digit', minute: '2-digit' })}`;
+      if (plantId) saveDraft(plantId);
       showToast('🌤️ Clima cargado automáticamente');
       render();
     } catch {
@@ -1611,6 +1727,7 @@
       box.querySelectorAll('[data-pick-var]').forEach((b) => {
         b.onclick = () => {
           draft.equipos[eqId].extras.push({ var: b.dataset.pickVar, val: '', unidad: b.dataset.pickUnit });
+          saveDraft(state.plantId);
           closeGenericModal();
           render();
         };
@@ -1654,6 +1771,7 @@
     const addIt = (name, unit) => {
       if (!name.trim()) return;
       draft.inventario.push({ producto: name.trim(), unidad: unit, anterior: '', historial: [], hoy: '' });
+      saveDraft(state.plantId);
       closeGenericModal();
       render();
     };
@@ -1859,6 +1977,7 @@
 
     // Reset draft so next visit uses this one as reference
     delete state.visitDrafts[plant.id];
+    clearStoredDraft(plant.id);
     updateHeader();
     showToast('💾 Visita guardada offline en el dispositivo');
     openCalendarModal(summaryText);
@@ -2795,7 +2914,7 @@
   }
 
   function renderPlantModalList(q) {
-    const regions = ['Todas', ...new Set(DATA.clientes.map((c) => c.region).filter(Boolean)).values()].sort((a, b) =>
+    const regions = ['Todas', ...new Set(DATA.clientes.map((c) => normRegion(c.region)).filter(Boolean)).values()].sort((a, b) =>
       a === 'Todas' ? -1 : b === 'Todas' ? 1 : a.localeCompare(b, 'es')
     );
 
@@ -2812,12 +2931,12 @@
 
     const query = (q || '').trim().toLowerCase();
     const list = DATA.clientes.filter((c) => {
-      if (state.regionFilter !== 'Todas' && c.region !== state.regionFilter) return false;
+      if (state.regionFilter !== 'Todas' && normRegion(c.region) !== state.regionFilter) return false;
       if (!query) return true;
       return (
         c.nombre.toLowerCase().includes(query) ||
         c.corp.toLowerCase().includes(query) ||
-        (c.region || '').toLowerCase().includes(query)
+        normRegion(c.region).toLowerCase().includes(query)
       );
     });
 

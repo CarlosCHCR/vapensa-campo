@@ -34,13 +34,13 @@ html, body {
   font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   background: #dce6ea;
   color: var(--text);
-  font-size: 14px;
-  line-height: 1.4;
+  font-size: 16px;
+  line-height: 1.45;
 }
 
-/* Mobile-first app shell (centered nicely on desktop, full screen on phones) */
+/* Mobile-first app shell (centered nicely on desktop & iPad, full screen on phones) */
 .app-shell {
-  max-width: 520px;
+  max-width: 640px;
   min-height: 100vh;
   margin: 0 auto;
   background: var(--bg);
@@ -89,22 +89,22 @@ html, body {
 
 .brand-title {
   font-weight: 800;
-  font-size: 15px;
+  font-size: 17px;
   letter-spacing: 0.2px;
 }
 
 .brand-sub {
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.74);
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.78);
 }
 
 .sync-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 10px;
+  padding: 6px 11px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 700;
   background: rgba(255, 255, 255, 0.14);
   color: #fff;
@@ -156,20 +156,20 @@ html, body {
 
 .plant-trigger-name {
   font-weight: 700;
-  font-size: 13.5px;
+  font-size: 15.5px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .plant-trigger-meta {
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--text-muted);
 }
 
 .plant-chevron {
   color: var(--accent);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 800;
 }
 
@@ -221,17 +221,17 @@ html, body {
 }
 
 .kpi-val {
-  font-size: 17px;
+  font-size: 19px;
   font-weight: 800;
   color: var(--primary);
 }
 
 .kpi-val.ok { color: var(--ok-fg); }
 .kpi-val.bad { color: var(--bad-fg); }
-.kpi-val.small { font-size: 12px; padding-top: 3px; }
+.kpi-val.small { font-size: 13.5px; padding-top: 3px; }
 
 .kpi-lbl {
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--text-muted);
   margin-top: 2px;
 }
@@ -254,8 +254,8 @@ html, body {
   background: var(--surface);
   color: var(--text-muted);
   border-radius: 999px;
-  padding: 5px 11px;
-  font-size: 12px;
+  padding: 6px 13px;
+  font-size: 13.5px;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.15s ease;
@@ -290,15 +290,16 @@ html, body {
 }
 
 .section-title {
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 800;
   text-transform: uppercase;
-  letter-spacing: 0.6px;
+  letter-spacing: 0.5px;
   color: var(--accent);
-  margin: 12px 2px 7px;
+  margin: 14px 2px 8px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
 }
 
 /* Equipment list card (Tendencias) */
@@ -328,12 +329,12 @@ html, body {
 
 .eq-name {
   font-weight: 800;
-  font-size: 14px;
+  font-size: 16px;
   color: var(--primary);
 }
 
 .eq-type {
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--text-muted);
 }
 
@@ -341,9 +342,9 @@ html, body {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 8px;
+  padding: 4px 9px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -365,8 +366,8 @@ html, body {
   background: var(--surface-alt);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 4px 8px;
-  font-size: 11.5px;
+  padding: 5px 9px;
+  font-size: 13px;
 }
 
 .metric-pill.bad {
@@ -387,7 +388,7 @@ html, body {
 
 .eq-foot {
   margin-top: 7px;
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--text-muted);
   display: flex;
   justify-content: space-between;
@@ -507,14 +508,14 @@ html, body {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  font-size: 11.5px;
+  font-size: 13.5px;
   font-weight: 700;
   color: var(--primary);
-  margin-bottom: 4px;
+  margin-bottom: 5px;
 }
 
 .field-ref {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-muted);
 }
@@ -525,9 +526,9 @@ html, body {
   background: #fff;
   color: var(--text);
   border-radius: 9px;
-  padding: 8px 10px;
+  padding: 9px 11px;
   font-family: inherit;
-  font-size: 13.5px;
+  font-size: 16px;
   outline: none;
   transition: border-color 0.15s;
 }
@@ -554,14 +555,14 @@ html, body {
 .inline-field:last-of-type { border-bottom: none; }
 
 .inline-label {
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 700;
   color: var(--primary);
 }
 
 .inline-label small {
   display: block;
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--text-muted);
 }
@@ -583,9 +584,9 @@ html, body {
   flex: 1;
   min-width: 0;
   border: none;
-  padding: 7px 9px;
+  padding: 8px 10px;
   font-family: inherit;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 700;
   color: var(--text);
   outline: none;
@@ -595,9 +596,9 @@ html, body {
   background: var(--surface-alt);
   border-left: 1px solid var(--border);
   color: var(--text-muted);
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 700;
-  padding: 0 8px;
+  padding: 0 9px;
   display: flex;
   align-items: center;
   white-space: nowrap;
@@ -608,9 +609,9 @@ html, body {
   border: none;
   border-left: 1px solid var(--border);
   color: var(--primary);
-  font-size: 11.5px;
+  font-size: 13.5px;
   font-weight: 700;
-  padding: 0 6px;
+  padding: 0 7px;
   outline: none;
   cursor: pointer;
 }
@@ -769,9 +770,9 @@ html, body {
   gap: 6px;
   border: none;
   border-radius: 10px;
-  padding: 9px 13px;
+  padding: 10px 14px;
   font-family: inherit;
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 700;
   cursor: pointer;
   transition: background 0.15s, transform 0.1s;
@@ -798,8 +799,8 @@ html, body {
 }
 
 .btn-sm {
-  padding: 6px 10px;
-  font-size: 11.5px;
+  padding: 7px 11px;
+  font-size: 13px;
   border-radius: 8px;
 }
 
@@ -817,12 +818,12 @@ html, body {
   left: 50%;
   transform: translateX(-50%);
   width: 100%;
-  max-width: 520px;
+  max-width: 640px;
   background: #ffffff;
   border-top: 1px solid var(--border);
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  padding: 6px 8px 8px;
+  padding: 7px 8px 10px;
   z-index: 30;
   box-shadow: 0 -2px 12px rgba(12, 58, 68, 0.08);
 }
@@ -834,11 +835,11 @@ html, body {
   flex-direction: column;
   align-items: center;
   gap: 3px;
-  padding: 5px 4px;
+  padding: 6px 4px;
   border-radius: 10px;
   color: var(--text-muted);
   font-family: inherit;
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
 }
@@ -849,7 +850,7 @@ html, body {
 }
 
 .nav-ico {
-  font-size: 18px;
+  font-size: 20px;
   line-height: 1;
 }
 
@@ -868,7 +869,7 @@ html, body {
 
 .modal-sheet {
   width: 100%;
-  max-width: 520px;
+  max-width: 640px;
   max-height: 86vh;
   background: #fff;
   border-radius: 18px 18px 0 0;
@@ -1029,7 +1030,7 @@ html, body {
 
 .loan-title {
   font-weight: 800;
-  font-size: 13px;
+  font-size: 15px;
   color: var(--primary);
   line-height: 1.3;
 }
@@ -1038,7 +1039,7 @@ html, body {
   display: flex;
   flex-wrap: wrap;
   gap: 5px 10px;
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--text-muted);
   margin-top: 4px;
 }
@@ -1046,19 +1047,19 @@ html, body {
 .loan-serie {
   font-family: 'Consolas', 'Courier New', monospace;
   font-weight: 700;
-  font-size: 11.5px;
+  font-size: 13px;
   background: #eef6f8;
   color: var(--primary);
   border: 1px solid #cce3e8;
   border-radius: 6px;
-  padding: 1px 6px;
+  padding: 2px 7px;
 }
 
 .loan-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 7px;
+  gap: 6px;
+  margin-top: 8px;
 }
 
 .loan-btn {
@@ -1066,9 +1067,9 @@ html, body {
   background: #fff;
   color: var(--text-muted);
   border-radius: 7px;
-  padding: 4px 8px;
+  padding: 6px 10px;
   font-family: inherit;
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
 }
