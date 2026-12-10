@@ -13,7 +13,25 @@
   const STORAGE_CFG = 'vapensa_campo_cfg_v1';
   const STORAGE_DIRTY_ORDERS = 'vapensa_campo_dirty_orders_v1';
   const STORAGE_DRAFTS = 'vapensa_campo_drafts_v1';
+  const STORAGE_HIDDEN_EQS = 'vapensa_campo_hidden_eqs_v1';
+  const STORAGE_HIDDEN_PARAMS = 'vapensa_campo_hidden_params_v1';
+  const STORAGE_DIRTY_EQ_EDITS = 'vapensa_campo_dirty_eq_edits_v1';
+  const STORAGE_DIRTY_INV_CFG = 'vapensa_campo_dirty_inv_cfg_v1';
+  const STORAGE_COM_PIN_HASH = 'vapensa_campo_com_pin_hash_v1';
   const IDB_NAME = 'vapensa_campo_idb_v1';
+
+  const TIPO_EQUIPO_CATALOG = [
+    'Agua caliente', 'Alimentación', 'Banco de hielo', 'Caldera', 'Chiller',
+    'Clarificador', 'Condensador evaporativo', 'Cruda', 'Desaireador', 'Jacuzzi',
+    'Otro', 'Piscina', 'Potable', 'Pozo', 'Reposición', 'Retorno de condensado',
+    'Sedimentador', 'Suavizador', 'Torre de enfriamiento', 'Vapor condensado',
+    'Ósmosis inversa - Alimentación', 'Ósmosis inversa - CIP',
+    'Ósmosis inversa - Interbanco', 'Ósmosis inversa - Permeado',
+    'Ósmosis inversa - Rechazo',
+  ];
+
+  const DOSIF_UNITS_CARRERA = ['%', 'mm', 'L/h', 'gph'];
+  const DOSIF_UNITS_FREC = ['%', 'spm', 'Hz', 'L/h', 'gph'];
   const IDB_STORE = 'kv';
 
   let DATA = null; // Loaded offline from IndexedDB or downloaded from ApiCampo.gs
@@ -84,6 +102,166 @@
       delete all[plantId];
       localStorage.setItem(STORAGE_DRAFTS, JSON.stringify(all));
     } catch {}
+  }
+
+  function loadHiddenEqsMap() {
+    try { return JSON.parse(localStorage.getItem(STORAGE_HIDDEN_EQS) || '{}'); } catch { return {}; }
+  }
+  function saveHiddenEqsMap(obj) {
+    try { localStorage.setItem(STORAGE_HIDDEN_EQS, JSON.stringify(obj)); } catch {}
+  }
+  function isEqHidden(plantId, eq) {
+    if (!eq) return false;
+    const map = loadHiddenEqsMap();
+    if (Array.isArray(map[plantId])) return map[plantId].includes(eq.id);
+    return Boolean(eq.oculto);
+  }
+  function getPlantHiddenIds(plantId) {
+    const map = loadHiddenEqsMap();
+    if (Array.isArray(map[plantId])) return [...map[plantId]];
+    return (DATA?.equipos?.[plantId] || []).filter((e) => e.oculto).map((e) => e.id);
+  }
+  function setEqHidden(plantId, eqId, hidden) {
+    const map = loadHiddenEqsMap();
+    const set = new Set(getPlantHiddenIds(plantId));
+    if (hidden) set.add(eqId);
+    else set.delete(eqId);
+    map[plantId] = [...set];
+    saveHiddenEqsMap(map);
+    const eq = (DATA?.equipos?.[plantId] || []).find((e) => e.id === eqId);
+    if (eq) eq.oculto = Boolean(hidden);
+    const dirtyO = loadDirtyOrders();
+    dirtyO[plantId] = getOrderedEquipos(plantId).map((e) => e.id);
+    saveDirtyOrders(dirtyO);
+    updateHeader();
+  }
+
+  function loadHiddenParamsMap() {
+    try { return JSON.parse(localStorage.getItem(STORAGE_HIDDEN_PARAMS) || '{}'); } catch { return {}; }
+  }
+  function saveHiddenParamsMap(obj) {
+    try { localStorage.setItem(STORAGE_HIDDEN_PARAMS, JSON.stringify(obj)); } catch {}
+  }
+  function getHiddenParamsForEq(eqId) {
+    return loadHiddenParamsMap()[eqId] || [];
+  }
+
+  function loadDirtyEqEdits() {
+    try { return JSON.parse(localStorage.getItem(STORAGE_DIRTY_EQ_EDITS) || '[]'); } catch { return []; }
+  }
+  function saveDirtyEqEdits(arr) {
+    try { localStorage.setItem(STORAGE_DIRTY_EQ_EDITS, JSON.stringify(arr)); } catch {}
+  }
+
+  function loadDirtyInvCfg() {
+    try { return JSON.parse(localStorage.getItem(STORAGE_DIRTY_INV_CFG) || '{}'); } catch { return {}; }
+  }
+  function saveDirtyInvCfg(obj) {
+    try { localStorage.setItem(STORAGE_DIRTY_INV_CFG, JSON.stringify(obj)); } catch {}
+  }
+
+  function simplePinHash(pin) {
+    const s = 'vapensa_com_v1_' + String(pin || '').trim();
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) {
+      h = ((h << 5) + h) ^ s.charCodeAt(i);
+    }
+    return 'H' + (h >>> 0).toString(36);
+  }
+
+  // Psychrometric Wet Bulb Temperature (Stull 2011) — 100% offline, ±0.3 °C
+  function calcWetBulbC(tempC, rhPct) {
+    const T = parseUserNum(tempC);
+    const RH = parseUserNum(rhPct);
+    if (T === null || RH === null || RH < 1 || RH > 100) return null;
+    const tw =
+      T * Math.atan(0.151977 * Math.sqrt(RH + 8.313659)) +
+      Math.atan(T + RH) -
+      Math.atan(RH - 1.676331) +
+      0.00391838 * Math.pow(RH, 1.5) * Math.atan(0.023101 * RH) -
+      4.686035;
+    if (!Number.isFinite(tw)) return null;
+    return Math.round(tw * 10) / 10;
+  }
+
+  function toCelsius(val, unit) {
+    const n = parseUserNum(val);
+    if (n === null) return null;
+    if (unit === '°F') return (n - 32) * (5 / 9);
+    return n;
+  }
+
+  function calcEquipmentApproach(eq, eqDraft, climaDraft) {
+    if (!eq || !eqDraft) return null;
+    const fam = familyForTipo(eq.tipo);
+    if (fam === 'torre') {
+      const tFriaC = toCelsius(eqDraft.vals?.tempFria, eqDraft.units?.tempFria || '°C');
+      const tCalC = toCelsius(eqDraft.vals?.tempCal, eqDraft.units?.tempCal || '°C');
+      const tbh = parseUserNum(climaDraft?.bulboHumedo);
+      if (tFriaC === null || tbh === null) {
+        const missing = tFriaC === null && tbh === null
+          ? 'Temp. agua fría y Bulbo húmedo (Clima)'
+          : tFriaC === null
+          ? 'Temp. agua fría (cuenca)'
+          : 'Bulbo húmedo en Clima';
+        return { kind: 'torre', ready: false, missing };
+      }
+      const approachC = Math.round((tFriaC - tbh) * 10) / 10;
+      const approachF = Math.round(approachC * 1.8 * 10) / 10;
+      const rangeC = tCalC !== null ? Math.round((tCalC - tFriaC) * 10) / 10 : null;
+      const status = approachC <= 5.5 ? 'ok' : approachC <= 8.0 ? 'warn' : 'bad';
+      const label = approachC <= 5.5 ? 'Óptimo' : approachC <= 8.0 ? 'Revisar transferencia' : 'Alto — revisar relleno/flujo';
+      return { kind: 'torre', ready: true, approachC, approachF, rangeC, status, label };
+    }
+    if (fam === 'chiller') {
+      const lwtC = toCelsius(eqDraft.vals?.tempLwt, eqDraft.units?.tempLwt || '°C');
+      const refC = toCelsius(eqDraft.vals?.tempRef, eqDraft.units?.tempRef || '°C');
+      if (lwtC === null || refC === null) {
+        const missing = lwtC === null && refC === null
+          ? 'Temp. salida agua (LWT) y Temp. sat. refrigerante'
+          : lwtC === null
+          ? 'Temp. salida agua (LWT)'
+          : 'Temp. sat. refrigerante';
+        return { kind: 'chiller', ready: false, missing };
+      }
+      const approachC = Math.round(Math.abs(lwtC - refC) * 10) / 10;
+      const approachF = Math.round(approachC * 1.8 * 10) / 10;
+      const status = approachC <= 1.5 ? 'ok' : approachC <= 3.0 ? 'warn' : 'bad';
+      const label = approachC <= 1.5 ? 'Óptimo' : approachC <= 3.0 ? 'Revisar tubos' : 'Alto — posible ensuciamiento';
+      return { kind: 'chiller', ready: true, approachC, approachF, rangeC: null, status, label };
+    }
+    return null;
+  }
+
+  function renderApproachInnerHtml(ap) {
+    if (!ap) return '';
+    if (!ap.ready) {
+      return `<span>🌡️ Approach: <span style="font-weight:500;">falta ${escHtml(ap.missing)}</span></span>`;
+    }
+    const rangeTxt = ap.rangeC !== null ? ` · Rango ΔT: ${fmtNum(ap.rangeC, 1)} °C` : '';
+    return `
+      <span>🌡️ Approach: <b>${fmtNum(ap.approachC, 1)} °C</b> (${fmtNum(ap.approachF, 1)} °F)${rangeTxt}</span>
+      <span style="font-size:12px;">${escHtml(ap.label)}</span>
+    `;
+  }
+
+  function renderApproachBoxHtml(eq, eqDraft, climaDraft) {
+    const ap = calcEquipmentApproach(eq, eqDraft, climaDraft);
+    if (!ap) return '';
+    const cls = ap.ready ? ap.status : 'neutral';
+    return `<div class="approach-box ${cls}" data-approach-box="${escHtml(eq.id)}">${renderApproachInnerHtml(ap)}</div>`;
+  }
+
+  function updateLiveApproachBoxes(container, eqs, draft) {
+    container.querySelectorAll('[data-approach-box]').forEach((box) => {
+      const eqId = box.dataset.approachBox;
+      const eq = eqs.find((e) => e.id === eqId);
+      const eqDraft = draft.equipos[eqId];
+      const ap = calcEquipmentApproach(eq, eqDraft, draft.clima);
+      if (!ap) return;
+      box.className = 'approach-box ' + (ap.ready ? ap.status : 'neutral');
+      box.innerHTML = renderApproachInnerHtml(ap);
+    });
   }
 
   function normRegion(r) {
@@ -158,7 +336,8 @@
       { id: 'cond', label: 'Conductividad', unit: 'µS/cm', type: 'number', labKey: 'Conductividad (µS/cm)' },
       { id: 'ph', label: 'pH', unit: 'u. pH', type: 'number', step: '0.1', labKey: 'pH' },
       { id: 'ctrl', label: 'Lectura controlador', unit: 'µS/cm', type: 'number' },
-      { id: 'temp', label: 'Temperatura agua', unit: '°C', type: 'number' },
+      { id: 'tempFria', label: 'Temp. agua fría (cuenca)', units: ['°C', '°F'], type: 'number' },
+      { id: 'tempCal', label: 'Temp. agua caliente (ent.)', units: ['°C', '°F'], type: 'number' },
       { id: 'setpoint', label: 'Setpoint purga', unit: 'µS/cm', type: 'text' },
       { id: 'apariencia', label: 'Apariencia agua', type: 'select', options: ['', 'Cristalina', 'Poco turbia', 'Turbia / Barro', 'Algas / Espuma'] },
     ],
@@ -173,7 +352,8 @@
     chiller: [
       { id: 'cond', label: 'Conductividad', unit: 'µS/cm', type: 'number', labKey: 'Conductividad (µS/cm)' },
       { id: 'ph', label: 'pH', unit: 'u. pH', type: 'number', step: '0.1', labKey: 'pH' },
-      { id: 'temp', label: 'Temperatura', unit: '°C', type: 'number' },
+      { id: 'tempLwt', label: 'Temp. salida agua (LWT)', units: ['°C', '°F'], type: 'number' },
+      { id: 'tempRef', label: 'Temp. sat. refrigerante', units: ['°C', '°F'], type: 'number' },
     ],
     cruda: [
       { id: 'cond', label: 'Conductividad', unit: 'µS/cm', type: 'number', labKey: 'Conductividad (µS/cm)' },
@@ -402,6 +582,9 @@
     comercialView: 'anual',
     selectedComMonthIdx: null,
     reorderingVisitEqs: false,
+    showHiddenEqs: false,
+    expandedLoans: {},
+    comercialOffline: false,
     syncing: false,
   };
 
@@ -413,8 +596,88 @@
     return DATA.equipos[state.plantId] || [];
   }
 
+  function normalizeDosifItem(d) {
+    return {
+      sistema: d.sistema || '',
+      nivel: d.nivel || '',
+      carrera: d.carrera !== undefined ? d.carrera : (d.bomba || ''),
+      uCarrera: d.uCarrera || '%',
+      frecuencia: d.frecuencia !== undefined ? d.frecuencia : '',
+      uFrecuencia: d.uFrecuencia || '%',
+      refNivel: d.refNivel || '',
+      refBomba: d.refBomba || '',
+    };
+  }
+
+  function mergePlantInventory(plantId, ref) {
+    const cfgList = (DATA?.inventarioConfig && DATA.inventarioConfig[plantId]) || [];
+    const dirtyCfg = (loadDirtyInvCfg()[plantId]) || {};
+    const map = new Map();
+
+    if (ref?.inventario && Array.isArray(ref.inventario)) {
+      ref.inventario.forEach((i) => {
+        const k = normKey(i.producto);
+        map.set(k, {
+          producto: i.producto,
+          unidad: i.unidad || 'L',
+          anterior: i.ultimo !== undefined && i.ultimo !== null ? i.ultimo : '',
+          minimo: i.minimo !== undefined && i.minimo !== null ? String(i.minimo) : '',
+          historial: i.historial || [],
+          hoy: '',
+        });
+      });
+    }
+
+    cfgList.forEach((c) => {
+      const k = normKey(c.producto);
+      const cur = map.get(k);
+      if (cur) {
+        if (c.minimo !== null && c.minimo !== undefined) cur.minimo = String(c.minimo);
+        if ((cur.anterior === '' || cur.anterior === null) && c.ultimo !== null && c.ultimo !== undefined) {
+          cur.anterior = c.ultimo;
+        }
+      } else {
+        map.set(k, {
+          producto: c.producto,
+          unidad: c.unidad || 'L',
+          anterior: c.ultimo !== null && c.ultimo !== undefined ? c.ultimo : '',
+          minimo: c.minimo !== null && c.minimo !== undefined ? String(c.minimo) : '',
+          historial: [],
+          hoy: '',
+        });
+      }
+    });
+
+    Object.values(dirtyCfg).forEach((dc) => {
+      const k = normKey(dc.producto);
+      const cur = map.get(k);
+      if (cur) {
+        if (dc.minimo !== undefined && dc.minimo !== null) cur.minimo = String(dc.minimo);
+      } else {
+        map.set(k, {
+          producto: dc.producto,
+          unidad: dc.unidad || 'L',
+          anterior: '',
+          minimo: dc.minimo !== undefined && dc.minimo !== null ? String(dc.minimo) : '',
+          historial: [],
+          hoy: '',
+        });
+      }
+    });
+
+    return [...map.values()];
+  }
+
   function getOrCreateDraft(plantId) {
-    if (state.visitDrafts[plantId]) return state.visitDrafts[plantId];
+    if (state.visitDrafts[plantId]) {
+      const existing = state.visitDrafts[plantId];
+      (DATA.equipos[plantId] || []).forEach((eq) => {
+        if (!existing.equipos[eq.id]) {
+          existing.equipos[eq.id] = { estado: 'Operación', vals: {}, units: {}, extras: [], nota: '' };
+        }
+      });
+      return existing;
+    }
     const eqs = DATA.equipos[plantId] || [];
 
     // Restore autosaved draft from localStorage if exists
@@ -426,8 +689,14 @@
           stored.equipos[eq.id] = { estado: 'Operación', vals: {}, units: {}, extras: [], nota: '' };
         }
       });
-      if (!Array.isArray(stored.dosificacion)) stored.dosificacion = [];
+      stored.clima = stored.clima || { cond: 'Soleado', temp: '', hum: '', bulboHumedo: '', autoStatus: '' };
+      if (stored.clima.bulboHumedo === undefined) {
+        const wb = calcWetBulbC(stored.clima.temp, stored.clima.hum);
+        stored.clima.bulboHumedo = wb !== null ? String(wb) : '';
+      }
+      stored.dosificacion = Array.isArray(stored.dosificacion) ? stored.dosificacion.map(normalizeDosifItem) : [];
       if (!Array.isArray(stored.inventario)) stored.inventario = [];
+      stored.inventario.forEach((it) => { if (it.minimo === undefined) it.minimo = ''; });
       state.visitDrafts[plantId] = stored;
       return stored;
     }
@@ -436,14 +705,26 @@
     const today = new Date();
     const isoToday = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
 
-    const usesDosing = plantUsesDosing(eqs);
+    const visibleEqs = eqs.filter((e) => !isEqHidden(plantId, e));
+    const usesDosing = plantUsesDosing(visibleEqs.length ? visibleEqs : eqs);
     let initDosif = [];
     if (ref?.dosificacion && ref.dosificacion.length) {
-      initDosif = ref.dosificacion.map((d) => ({ sistema: d.sistema, nivel: '', bomba: '', refNivel: d.nivel, refBomba: d.bomba }));
+      initDosif = ref.dosificacion.map((d) => ({
+        sistema: d.sistema,
+        nivel: '',
+        carrera: '',
+        uCarrera: d.uCarrera || '%',
+        frecuencia: '',
+        uFrecuencia: d.uFrecuencia || '%',
+        refNivel: d.nivel || '',
+        refBomba: d.carrera || d.frecuencia
+          ? [d.carrera ? `Carr ${d.carrera}${d.uCarrera || '%'}` : '', d.frecuencia ? `Frec ${d.frecuencia}${d.uFrecuencia || '%'}` : ''].filter(Boolean).join(' / ')
+          : (d.bomba || ''),
+      }));
     } else if (usesDosing) {
-      const sugg = suggestedDosingSystems(eqs);
+      const sugg = suggestedDosingSystems(visibleEqs.length ? visibleEqs : eqs);
       initDosif = (sugg.length ? sugg : ['Tanque químicos 1']).map((s) => ({
-        sistema: s, nivel: '', bomba: '', refNivel: '', refBomba: '',
+        sistema: s, nivel: '', carrera: '', uCarrera: '%', frecuencia: '', uFrecuencia: '%', refNivel: '', refBomba: '',
       }));
     }
 
@@ -455,20 +736,12 @@
         cond: ref?.clima?.cond || 'Soleado',
         temp: '',
         hum: '',
-        rocio: '',
+        bulboHumedo: '',
         autoStatus: '',
       },
       equipos: {},
       dosificacion: initDosif,
-      inventario: ref?.inventario
-        ? ref.inventario.map((i) => ({
-            producto: i.producto,
-            unidad: i.unidad || 'L',
-            anterior: i.ultimo,
-            historial: i.historial || [],
-            hoy: '',
-          }))
-        : [],
+      inventario: mergePlantInventory(plantId, ref),
       reactivos: '',
       pendientes: '',
     };
@@ -512,7 +785,9 @@
     const vCnt = loadSavedVisits().filter((v) => !v.synced).length;
     const lCnt = Object.values(loadLoanChecks()).filter((x) => x && x.dirty).length;
     const oCnt = Object.keys(loadDirtyOrders()).length;
-    return { total: vCnt + lCnt + oCnt, visits: vCnt, loans: lCnt, orders: oCnt };
+    const eCnt = loadDirtyEqEdits().length;
+    const iCnt = Object.keys(loadDirtyInvCfg()).length;
+    return { total: vCnt + lCnt + oCnt + eCnt + iCnt, visits: vCnt, loans: lCnt, orders: oCnt, eqEdits: eCnt, invConfigs: iCnt };
   }
 
   // Header & Sync status
@@ -545,10 +820,11 @@
     if (pmTitle) pmTitle.textContent = `Seleccionar cliente / planta (${DATA.clientes.length})`;
 
     const plant = getActivePlant();
-    const eqs = getActiveEquipos();
+    const allEqs = getActiveEquipos();
+    const visEqs = allEqs.filter((e) => !isEqHidden(plant.id, e));
     document.getElementById('activePlantName').textContent = plant.nombre;
     document.getElementById('activePlantMeta').textContent =
-      `${plant.region || 'CR'} · ${eqs.length} equipos · ${plant.corp}`;
+      `${normRegion(plant.region) || 'CR'} · ${visEqs.length} equipos · ${plant.corp}`;
 
     const pend = countPendingSync();
     if (state.syncing) {
@@ -560,13 +836,6 @@
     } else {
       syncBtn.className = 'sync-pill';
       syncText.textContent = online ? 'Offline listo' : 'Sin señal';
-    }
-
-    const lockBtn = document.getElementById('lockBtn');
-    if (lockBtn) {
-      lockBtn.textContent = state.comercialUnlocked ? '🔓' : '🔒';
-      lockBtn.className = state.comercialUnlocked ? 'sync-pill pending' : 'sync-pill';
-      lockBtn.title = state.comercialUnlocked ? 'Bloquear vista comercial' : 'Desbloquear vista comercial privada';
     }
   }
 
@@ -641,8 +910,11 @@
   // TAB 1: TENDENCIAS & SEMÁFOROS
   // =========================================================================
   function renderTendenciasList(container) {
-    const eqs = getActiveEquipos();
-    const evaluated = eqs.map((eq) => ({ eq, info: getEquipmentStatus(eq) }));
+    const plant = getActivePlant();
+    const allEqs = getActiveEquipos();
+    const hiddenCount = allEqs.filter((e) => isEqHidden(plant.id, e)).length;
+    const eqs = state.showHiddenEqs ? allEqs : allEqs.filter((e) => !isEqHidden(plant.id, e));
+    const evaluated = eqs.map((eq) => ({ eq, info: getEquipmentStatus(eq), hidden: isEqHidden(plant.id, eq) }));
 
     const okCount = evaluated.filter((x) => x.info.status === 'ok').length;
     const badCount = evaluated.filter((x) => x.info.status === 'bad').length;
@@ -698,13 +970,14 @@
         <button class="chip ${state.eqFilter === 'ALL' ? 'active' : ''}" data-eqfilter="ALL">Todos (${eqs.length})</button>
         ${badCount > 0 ? `<button class="chip bad-outline ${state.eqFilter === 'BAD' ? 'active' : ''}" data-eqfilter="BAD">🔴 Fuera de rango (${badCount})</button>` : ''}
         ${tipos.map((t) => `<button class="chip ${state.eqFilter === t ? 'active' : ''}" data-eqfilter="${escHtml(t)}">${escHtml(t)}</button>`).join('')}
+        ${hiddenCount > 0 ? `<button class="chip ${state.showHiddenEqs ? 'active' : ''}" id="toggleHiddenTrendBtn">👁️ ${state.showHiddenEqs ? 'Ocultar' : 'Ver'} ${hiddenCount} oculto${hiddenCount > 1 ? 's' : ''}</button>` : ''}
       </div>
     `;
 
     if (!filtered.length) {
       html += `<div class="empty-state">No hay equipos en este filtro.</div>`;
     } else {
-      html += filtered.map(({ eq, info }) => {
+      html += filtered.map(({ eq, info, hidden }) => {
         const badgeHtml =
           info.status === 'bad'
             ? `<span class="badge bad">🔴 ${info.badParams.length} fuera</span>`
@@ -729,7 +1002,7 @@
           <div class="eq-card st-${info.status}" data-open-eq="${escHtml(eq.id)}">
             <div class="eq-head">
               <div>
-                <div class="eq-name">${escHtml(eq.nombre)}</div>
+                <div class="eq-name" style="${hidden ? 'opacity:0.65;' : ''}">${escHtml(eq.nombre)}${hidden ? ' <span class="badge neutral" style="font-size:10px;">Oculto</span>' : ''}</div>
                 <div class="eq-type">${escHtml(eq.tipo || 'Equipo')}</div>
               </div>
               ${badgeHtml}
@@ -747,6 +1020,11 @@
 
     const dismiss = document.getElementById('dismissBannerBtn');
     if (dismiss) dismiss.onclick = () => { state.showProtoBanner = false; render(); };
+
+    const togHidTr = document.getElementById('toggleHiddenTrendBtn');
+    if (togHidTr) {
+      togHidTr.onclick = () => { state.showHiddenEqs = !state.showHiddenEqs; render(); };
+    }
 
     container.querySelectorAll('[data-eqfilter]').forEach((btn) => {
       btn.onclick = () => {
@@ -1136,18 +1414,30 @@
   // =========================================================================
   function renderVisitaForm(container) {
     const plant = getActivePlant();
-    const eqs = getOrderedEquipos(plant.id);
+    const allEqs = getOrderedEquipos(plant.id);
+    const hiddenCount = allEqs.filter((e) => isEqHidden(plant.id, e)).length;
+    const eqs = (state.reorderingVisitEqs || state.showHiddenEqs)
+      ? allEqs
+      : allEqs.filter((e) => !isEqHidden(plant.id, e));
     const hasCustomOrder = Boolean(loadEqOrders()[plant.id]?.length);
     const draft = getOrCreateDraft(plant.id);
     const ref = getLatestVisitRef(plant.id);
+    const pastVisitsCount =
+      loadSavedVisits().filter((v) => v.ubiId === plant.id).length +
+      ((DATA.remoteVisits || []).filter((v) => v.ubiId === plant.id).length);
 
-    let html = '';
-    if (ref) {
-      html += `
-        <div class="proto-strip" style="background:#e6f4f6;border-color:#a5d8e0;color:#0c3a44;">
-          <span>📌 <b>Referencia última visita (${fmtDateShort(ref.fecha)}):</b> los valores anteriores aparecen en gris como guía.</span>
-        </div>`;
-    }
+    let html = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <span style="font-size:12px;color:var(--text-muted);font-weight:600;">
+          ${ref ? `📌 Última ref.: ${fmtDateShort(ref.fecha)}` : 'Nueva visita técnica'}
+        </span>
+        <button type="button" class="btn btn-soft btn-sm" id="openPastVisitsBtn">
+          🗂️ Visitas anteriores${pastVisitsCount ? ` (${pastVisitsCount})` : ''}
+        </button>
+      </div>
+    `;
+
+    const refTbh = ref?.clima?.bulboHumedo || (ref?.clima ? calcWetBulbC(ref.clima.temp, ref.clima.hum) : null);
 
     // A. Cabecera & Clima
     html += `
@@ -1174,13 +1464,13 @@
         </div>
       </div>
 
-      <!-- CLIMA AUTOMÁTICO -->
+      <!-- CLIMA AUTOMÁTICO + BULBO HÚMEDO -->
       <div class="weather-card">
         <div class="weather-top">
           <div>
-            <strong style="color:var(--primary);font-size:13px;">🌤️ Clima en planta</strong>
-            <div style="font-size:11px;color:var(--text-muted);" id="weatherStatusLbl">
-              ${draft.clima.autoStatus || (ref?.clima ? `Ant: ${ref.clima.cond}, ${ref.clima.temp} °C, ${ref.clima.hum}% HR, rocío ${ref.clima.rocio} °C` : '1 toque obtiene clima real por GPS')}
+            <strong style="color:var(--primary);font-size:14px;">🌤️ Clima en planta</strong>
+            <div style="font-size:12px;color:var(--text-muted);" id="weatherStatusLbl">
+              ${draft.clima.autoStatus || (ref?.clima ? `Ant: ${ref.clima.cond}, ${ref.clima.temp} °C, ${ref.clima.hum}% HR${refTbh !== null ? `, Tbh ${refTbh} °C` : ''}` : 'Bulbo húmedo se calcula solo (100% offline) al digitar T y %HR')}
             </div>
           </div>
           <button type="button" class="btn btn-primary btn-sm" id="fetchWeatherBtn">📍 Clima auto</button>
@@ -1201,8 +1491,8 @@
             <input type="text" inputmode="decimal" id="wHum" value="${escHtml(draft.clima.hum)}" placeholder="${ref?.clima?.hum ?? '70'}" />
           </div>
           <div>
-            <div class="weather-sublbl">Rocío (°C)</div>
-            <input type="text" inputmode="decimal" id="wRocio" value="${escHtml(draft.clima.rocio)}" placeholder="${ref?.clima?.rocio ?? '22'}" />
+            <div class="weather-sublbl">Bulbo húm. (°C)</div>
+            <input type="text" inputmode="decimal" id="wBulbo" value="${escHtml(draft.clima.bulboHumedo)}" placeholder="${refTbh !== null ? escHtml(String(refTbh)) : 'auto'}" />
           </div>
         </div>
       </div>
@@ -1212,23 +1502,33 @@
         <span>Equipos de la planta (${eqs.length})</span>
         <div style="display:flex;gap:5px;align-items:center;">
           ${state.reorderingVisitEqs && hasCustomOrder ? `<button type="button" class="btn btn-sm" style="background:transparent;color:var(--text-muted);padding:4px 6px;" id="resetEqOrderBtn">Restablecer</button>` : ''}
+          ${!state.reorderingVisitEqs ? `<button type="button" class="btn btn-soft btn-sm" id="addVisitEqBtn">+ Nuevo</button>` : ''}
           <button type="button" class="btn ${state.reorderingVisitEqs ? 'btn-primary' : 'btn-soft'} btn-sm" id="toggleReorderBtn">
-            ${state.reorderingVisitEqs ? '✓ Listo orden' : '↕ Ordenar recorrido'}
+            ${state.reorderingVisitEqs ? '✓ Listo' : '↕ Ordenar / Ocultar'}
           </button>
         </div>
       </div>
       ${state.reorderingVisitEqs ? `
         <div class="proto-strip" style="background:#e6f4f6;border-color:#a5d8e0;color:#0c3a44;">
-          <span>Usa <b>▲ / ▼</b> para acomodar los equipos en el orden físico de tu recorrido por esta planta. Se guarda automático por cliente.</span>
+          <span>Usa <b>▲ / ▼</b> para el orden de tu recorrido y <b>👁️ / 🙈</b> para ocultar o mostrar equipos en <b>Visita y Tendencias</b>.</span>
+        </div>` : ''}
+      ${!state.reorderingVisitEqs && hiddenCount > 0 ? `
+        <div style="margin-bottom:8px;">
+          <button type="button" class="chip ${state.showHiddenEqs ? 'active' : ''}" id="toggleHiddenVisitBtn">
+            👁️ ${state.showHiddenEqs ? 'Ocultar' : 'Mostrar'} ${hiddenCount} equipo${hiddenCount > 1 ? 's' : ''} oculto${hiddenCount > 1 ? 's' : ''}
+          </button>
         </div>` : ''}
     `;
 
     eqs.forEach((eq, eqIdx) => {
       const fam = familyForTipo(eq.tipo);
-      const fields = CORE_TEMPLATES[fam] || CORE_TEMPLATES.cruda;
+      const allFields = CORE_TEMPLATES[fam] || CORE_TEMPLATES.cruda;
+      const hiddenP = getHiddenParamsForEq(eq.id);
+      const fields = allFields.filter((f) => !hiddenP.includes(f.id));
       const eqDraft = draft.equipos[eq.id] || (draft.equipos[eq.id] = { estado: 'Operación', vals: {}, units: {}, extras: [], nota: '' });
       const refEq = findRefEquipo(ref, eq.nombre);
       const isOpen = !state.reorderingVisitEqs && Boolean(state.expandedEqs[eq.id]);
+      const hiddenNow = isEqHidden(plant.id, eq);
 
       const filledCount =
         fields.filter((f) => eqDraft.vals[f.id] !== undefined && String(eqDraft.vals[f.id]).trim() !== '').length +
@@ -1238,15 +1538,16 @@
 
       if (state.reorderingVisitEqs) {
         html += `
-          <div class="acc-card" style="padding:9px 11px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div class="acc-card" style="padding:9px 11px;display:flex;align-items:center;justify-content:space-between;gap:8px;${hiddenNow ? 'opacity:0.58;background:#f8fafc;' : ''}">
             <div style="display:flex;align-items:center;gap:9px;min-width:0;">
-              <span class="badge accent" style="min-width:26px;justify-content:center;">#${eqIdx + 1}</span>
+              <span class="badge ${hiddenNow ? 'neutral' : 'accent'}" style="min-width:26px;justify-content:center;">#${eqIdx + 1}</span>
               <div style="min-width:0;">
                 <div class="eq-name" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(eq.nombre)}</div>
-                <div class="eq-type">${escHtml(eq.tipo || 'Equipo')}</div>
+                <div class="eq-type">${escHtml(eq.tipo || 'Equipo')}${hiddenNow ? ' · Oculto' : ''}</div>
               </div>
             </div>
             <div style="display:flex;gap:5px;flex-shrink:0;">
+              <button type="button" class="btn ${hiddenNow ? 'btn-dark' : 'btn-soft'} btn-sm" data-toggle-hide-eq="${escHtml(eq.id)}" title="${hiddenNow ? 'Mostrar equipo' : 'Ocultar equipo'}">${hiddenNow ? '🙈' : '👁️'}</button>
               <button type="button" class="btn btn-soft btn-sm" data-move-eq="${eqIdx}" data-dir="-1" ${eqIdx === 0 ? 'disabled style="opacity:0.35;cursor:default;"' : ''}>▲</button>
               <button type="button" class="btn btn-soft btn-sm" data-move-eq="${eqIdx}" data-dir="1" ${eqIdx === eqs.length - 1 ? 'disabled style="opacity:0.35;cursor:default;"' : ''}>▼</button>
             </div>
@@ -1255,10 +1556,10 @@
       }
 
       html += `
-        <div class="acc-card ${filledCount > 0 || eqDraft.nota ? 'has-data' : ''}" id="acc-${escHtml(eq.id)}">
+        <div class="acc-card ${filledCount > 0 || eqDraft.nota ? 'has-data' : ''}" id="acc-${escHtml(eq.id)}" style="${hiddenNow ? 'opacity:0.72;' : ''}">
           <button type="button" class="acc-head" data-toggle-eq="${escHtml(eq.id)}">
             <div class="acc-head-left">
-              <div class="eq-name">${escHtml(eq.nombre)}</div>
+              <div class="eq-name">${escHtml(eq.nombre)}${hiddenNow ? ' <span class="badge neutral" style="font-size:10px;">Oculto</span>' : ''}</div>
               <div class="eq-type">
                 ${escHtml(eq.tipo || 'Equipo')}
                 ${refEq?.cond ? ` · Ant: ${fmtNum(refEq.cond)} µS/cm` : ''}
@@ -1291,21 +1592,22 @@
                 const liveSt = parsed !== null && lim ? evalLimit(parsed, lim) : 'neutral';
                 const borderStyle = liveSt === 'bad' ? 'border-color:#dc2626;background:#fff5f5;' : liveSt === 'ok' ? 'border-color:#16a34a;' : '';
 
-                // Also show limit range hint if exists
                 let hintParts = [];
                 if (refVal !== null) hintParts.push(`Ant: ${typeof refVal === 'number' ? fmtNum(refVal) : refVal}`);
                 if (lim && (lim.min !== undefined || lim.max !== undefined)) {
                   hintParts.push(`Rango: ${lim.min ?? '—'}–${lim.max ?? '—'}`);
                 }
 
+                const rmBtn = `<button type="button" class="rm-param-btn" data-hide-param="${escHtml(eq.id)}" data-fid="${escHtml(f.id)}" title="Quitar este parámetro de este equipo">✕</button>`;
+
                 if (f.type === 'select') {
                   return `
                     <div class="inline-field">
                       <div class="inline-label">
-                        ${escHtml(f.label)}
+                        <div style="display:flex;align-items:center;gap:4px;">${rmBtn}<span>${escHtml(f.label)}</span></div>
                         ${hintParts.length ? `<small>${escHtml(hintParts.join(' · '))}</small>` : ''}
                       </div>
-                      <select class="input-select" style="padding:7px 8px;font-size:13px;" data-eq-field="${escHtml(eq.id)}" data-fid="${escHtml(f.id)}">
+                      <select class="input-select" style="padding:7px 8px;font-size:14px;" data-eq-field="${escHtml(eq.id)}" data-fid="${escHtml(f.id)}">
                         ${f.options.map((op) => `<option value="${escHtml(op)}" ${curVal === op ? 'selected' : ''}>${op || 'Seleccionar...'}</option>`).join('')}
                       </select>
                     </div>`;
@@ -1314,7 +1616,7 @@
                 return `
                   <div class="inline-field">
                     <div class="inline-label">
-                      ${escHtml(f.label)}
+                      <div style="display:flex;align-items:center;gap:4px;">${rmBtn}<span>${escHtml(f.label)}</span></div>
                       ${hintParts.length ? `<small>${escHtml(hintParts.join(' · '))}</small>` : ''}
                     </div>
                     <div class="val-unit-wrap" style="${borderStyle}">
@@ -1337,6 +1639,8 @@
                   </div>`;
               }).join('')}
 
+              ${renderApproachBoxHtml(eq, eqDraft, draft.clima)}
+
               ${eqDraft.extras.map((ex, idx) => `
                 <div class="inline-field">
                   <div class="inline-label">
@@ -1351,21 +1655,24 @@
               `).join('')}
 
               <div style="margin-top:8px;">
-                <input type="text" class="input-text" style="font-size:12.5px;padding:7px 9px;"
+                <input type="text" class="input-text" style="font-size:13.5px;padding:7px 9px;"
                   value="${escHtml(eqDraft.nota)}"
                   placeholder="${escHtml(refEq?.nota ? 'Ant: ' + refEq.nota : 'Nota rápida o dictado por voz...')}"
                   data-eq-nota="${escHtml(eq.id)}" />
               </div>
 
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
-                <button type="button" class="btn btn-soft btn-sm" data-add-extra="${escHtml(eq.id)}">+ Parámetro extra</button>
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-top:8px;">
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-soft btn-sm" data-add-extra="${escHtml(eq.id)}">+ Parámetro extra</button>
+                  ${hiddenP.length ? `<button type="button" class="btn btn-sm" style="background:transparent;color:var(--text-muted);" data-restore-params="${escHtml(eq.id)}">↺ Restaurar (${hiddenP.length})</button>` : ''}
+                </div>
                 ${labInfo.lastDate ? `<button type="button" class="btn btn-sm" style="background:transparent;color:var(--accent);" data-peek-trend="${escHtml(eq.id)}">📈 Ver tendencia</button>` : ''}
               </div>
             </div>` : ''}
         </div>`;
     });
 
-    // C. QUÍMICOS Y DOSIFICADORAS (solo visible si la planta tiene equipos con dosificación o si ya se agregó un tanque)
+    // C. QUÍMICOS Y DOSIFICADORAS (Carrera + Frecuencia con unidades editables)
     const showDosifSection = plantUsesDosing(eqs) || draft.dosificacion.length > 0;
     if (showDosifSection) {
       html += `
@@ -1385,14 +1692,36 @@
                     value="${escHtml(d.sistema)}" data-dosif-idx="${idx}" data-dfield="sistema" placeholder="Tanque / Producto (ej. Caldera T1 - Vapen 320)" />
                   <button type="button" class="btn btn-sm" style="background:transparent;color:#b91c1c;" data-del-dosif="${idx}" title="Quitar tanque">✕</button>
                 </div>
-                <div class="form-grid-2">
+                <div style="margin-bottom:6px;">
                   <input type="text" class="input-text" style="padding:7px 9px;"
-                    value="${escHtml(d.nivel)}" placeholder="${escHtml(d.refNivel ? 'Nivel ant: ' + d.refNivel : 'Nivel tanque (% o L)')}"
+                    value="${escHtml(d.nivel)}" placeholder="${escHtml(d.refNivel ? 'Nivel tanque ant: ' + d.refNivel : 'Nivel del tanque (% o L)')}"
                     data-dosif-idx="${idx}" data-dfield="nivel" />
-                  <input type="text" class="input-text" style="padding:7px 9px;"
-                    value="${escHtml(d.bomba)}" placeholder="${escHtml(d.refBomba ? 'Bomba ant: ' + d.refBomba : 'Dosificadora (%)')}"
-                    data-dosif-idx="${idx}" data-dfield="bomba" />
                 </div>
+                <div class="form-grid-2">
+                  <div>
+                    <div class="weather-sublbl">Carrera dosificadora</div>
+                    <div class="val-unit-wrap">
+                      <input type="text" inputmode="decimal" style="padding:6px 7px;"
+                        value="${escHtml(d.carrera || '')}" placeholder="0–100"
+                        data-dosif-idx="${idx}" data-dfield="carrera" />
+                      <select class="unit-select" data-dosif-unit="${idx}" data-dufield="uCarrera">
+                        ${DOSIF_UNITS_CARRERA.map((u) => `<option value="${u}" ${(d.uCarrera || '%') === u ? 'selected' : ''}>${u}</option>`).join('')}
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="weather-sublbl">Frecuencia dosificadora</div>
+                    <div class="val-unit-wrap">
+                      <input type="text" inputmode="decimal" style="padding:6px 7px;"
+                        value="${escHtml(d.frecuencia || '')}" placeholder="0–100"
+                        data-dosif-idx="${idx}" data-dfield="frecuencia" />
+                      <select class="unit-select" data-dosif-unit="${idx}" data-dufield="uFrecuencia">
+                        ${DOSIF_UNITS_FREC.map((u) => `<option value="${u}" ${(d.uFrecuencia || '%') === u ? 'selected' : ''}>${u}</option>`).join('')}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+                ${d.refBomba ? `<div style="font-size:11.5px;color:var(--text-muted);margin-top:4px;">Ant. bomba: ${escHtml(d.refBomba)}</div>` : ''}
               </div>
             `).join('')}
         </div>`;
@@ -1406,40 +1735,52 @@
     }
 
     html += `
-
-      <!-- D. INVENTARIO HISTÓRICO DE QUÍMICOS -->
+      <!-- D. INVENTARIO HISTÓRICO DE QUÍMICOS (CON MÍNIMO MENSUAL) -->
       <div class="section-title">
         <span>Inventario de productos químicos</span>
         <button type="button" class="btn btn-soft btn-sm" id="addInvBtn">+ Producto</button>
       </div>
       <div class="card">
         ${draft.inventario.length === 0
-          ? `<div style="font-size:12.5px;color:var(--text-muted);text-align:center;padding:8px 0;">
-              Sin productos cargados aún para esta planta. Toca <b>+ Producto</b> para llevar el inventario histórico.
+          ? `<div style="font-size:13px;color:var(--text-muted);text-align:center;padding:8px 0;">
+              Sin productos cargados aún para esta planta. Toca <b>+ Producto</b> para llevar el inventario histórico y mínimo mensual.
             </div>`
           : `
-            <div style="display:grid;grid-template-columns:1.2fr 0.75fr 0.95fr;gap:6px;font-size:10.5px;font-weight:800;color:var(--text-muted);padding-bottom:5px;border-bottom:1px solid var(--border);">
-              <div>Producto / Historial</div>
-              <div style="text-align:center;">Anterior</div>
+            <div style="display:grid;grid-template-columns:1.15fr 0.65fr 0.72fr 0.85fr;gap:5px;font-size:11px;font-weight:800;color:var(--text-muted);padding-bottom:5px;border-bottom:1px solid var(--border);">
+              <div>Producto</div>
+              <div style="text-align:center;">Ant.</div>
+              <div style="text-align:center;">Mín. mes</div>
               <div style="text-align:center;">Hoy</div>
             </div>
             ${draft.inventario.map((item, idx) => {
-              const isLow = item.anterior !== '' && item.anterior !== null && Number(item.anterior) <= 20;
-              const histStr = (item.historial || []).slice(-4).join(' → ');
+              const minN = parseUserNum(item.minimo);
+              const hoyN = parseUserNum(item.hoy);
+              const antN = parseUserNum(item.anterior);
+              const curStock = hoyN !== null ? hoyN : antN;
+              const belowMin = minN !== null && curStock !== null && curStock < minN;
+              const isLow = belowMin || (minN === null && antN !== null && antN <= 20);
+              const histStr = (item.historial || []).slice(-3).join(' → ');
               return `
-                <div class="inv-row">
+                <div class="inv-row-4 ${belowMin ? 'below-min' : ''}" data-inv-row="${idx}">
                   <div>
-                    <div style="font-weight:800;font-size:12.5px;color:var(--primary);">${escHtml(item.producto)}</div>
-                    ${histStr ? `<div class="inv-hist">${escHtml(histStr)}</div>` : ''}
+                    <div style="font-weight:800;font-size:13px;color:var(--primary);display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+                      <span>${escHtml(item.producto)}</span>
+                      ${belowMin ? `<span class="badge warn" style="font-size:10px;padding:1px 5px;">⚠ Pedir</span>` : ''}
+                    </div>
+                    <div class="inv-hist">${escHtml(item.unidad)}${histStr ? ' · ' + escHtml(histStr) : ''}</div>
                   </div>
                   <div class="inv-prev ${isLow ? 'low' : ''}">
-                    ${item.anterior !== '' && item.anterior !== null ? fmtNum(item.anterior) + ' ' + escHtml(item.unidad) : '—'}
+                    ${item.anterior !== '' && item.anterior !== null ? fmtNum(item.anterior) : '—'}
                   </div>
-                  <div class="val-unit-wrap">
-                    <input type="text" inputmode="decimal" style="font-size:13px;padding:6px 7px;"
-                      value="${escHtml(item.hoy)}" placeholder="${item.anterior ?? '—'}"
+                  <div>
+                    <input type="text" inputmode="decimal" class="input-text" style="font-size:13px;padding:6px 5px;text-align:center;"
+                      value="${escHtml(item.minimo ?? '')}" placeholder="Mín"
+                      data-inv-min="${idx}" />
+                  </div>
+                  <div>
+                    <input type="text" inputmode="decimal" class="input-text" style="font-size:13.5px;padding:6px 6px;text-align:center;font-weight:700;"
+                      value="${escHtml(item.hoy)}" placeholder="${item.anterior !== '' && item.anterior !== null ? escHtml(String(item.anterior)) : '—'}"
                       data-inv-idx="${idx}" />
-                    <span class="unit-tag" style="padding:0 6px;font-size:11px;">${escHtml(item.unidad)}</span>
                   </div>
                 </div>`;
             }).join('')}
@@ -1465,7 +1806,7 @@
       </div>
 
       <!-- F. BOTONES FINALES -->
-      <div style="font-size:12px;color:var(--ok-fg);text-align:center;margin-top:8px;font-weight:600;">
+      <div style="font-size:12.5px;color:var(--ok-fg);text-align:center;margin-top:8px;font-weight:600;">
         ✓ Borrador guardado automáticamente en este dispositivo mientras escribes
       </div>
       <div class="action-bar">
@@ -1476,25 +1817,53 @@
 
     container.innerHTML = html;
 
+    // Past visits modal button
+    document.getElementById('openPastVisitsBtn').onclick = () => openPastVisitsModal(plant);
+
     // Bind header inputs (with continuous autosave)
     document.getElementById('vFecha').onchange = (e) => { draft.fecha = e.target.value; saveDraft(plant.id); };
     document.getElementById('vAtendio').oninput = (e) => { draft.atendio = e.target.value; saveDraft(plant.id); };
     document.getElementById('l15Yes').onclick = () => { draft.l15 = true; saveDraft(plant.id); render(); };
     document.getElementById('l15No').onclick = () => { draft.l15 = false; saveDraft(plant.id); render(); };
 
-    // Bind weather
+    // Bind weather (auto-calculates Wet Bulb offline and refreshes Approach live!)
+    const recalcWetBulb = () => {
+      const wb = calcWetBulbC(draft.clima.temp, draft.clima.hum);
+      if (wb !== null) {
+        draft.clima.bulboHumedo = String(wb);
+        const wbEl = document.getElementById('wBulbo');
+        if (wbEl) wbEl.value = String(wb);
+      }
+      saveDraft(plant.id);
+      updateLiveApproachBoxes(container, allEqs, draft);
+    };
     document.getElementById('wCond').onchange = (e) => { draft.clima.cond = e.target.value; saveDraft(plant.id); };
-    document.getElementById('wTemp').oninput = (e) => { draft.clima.temp = e.target.value; saveDraft(plant.id); };
-    document.getElementById('wHum').oninput = (e) => { draft.clima.hum = e.target.value; saveDraft(plant.id); };
-    document.getElementById('wRocio').oninput = (e) => { draft.clima.rocio = e.target.value; saveDraft(plant.id); };
+    document.getElementById('wTemp').oninput = (e) => { draft.clima.temp = e.target.value; recalcWetBulb(); };
+    document.getElementById('wHum').oninput = (e) => { draft.clima.hum = e.target.value; recalcWetBulb(); };
+    document.getElementById('wBulbo').oninput = (e) => {
+      draft.clima.bulboHumedo = e.target.value;
+      saveDraft(plant.id);
+      updateLiveApproachBoxes(container, allEqs, draft);
+    };
     document.getElementById('fetchWeatherBtn').onclick = () => fetchAutoWeather(draft, plant.id);
 
-    // Bind equipment reorder
+    // Add new equipment from Visita
+    const addVisitEqBtn = document.getElementById('addVisitEqBtn');
+    if (addVisitEqBtn) {
+      addVisitEqBtn.onclick = () => openEquipmentEditorModal(plant, null);
+    }
+
+    const togHidVis = document.getElementById('toggleHiddenVisitBtn');
+    if (togHidVis) {
+      togHidVis.onclick = () => { state.showHiddenEqs = !state.showHiddenEqs; render(); };
+    }
+
+    // Bind equipment reorder & hide
     const reorderBtn = document.getElementById('toggleReorderBtn');
     if (reorderBtn) {
       reorderBtn.onclick = () => {
         state.reorderingVisitEqs = !state.reorderingVisitEqs;
-        if (!state.reorderingVisitEqs) showToast('✓ Recorrido guardado para esta planta');
+        if (!state.reorderingVisitEqs) showToast('✓ Recorrido y visibilidad guardados');
         render();
       };
     }
@@ -1509,6 +1878,17 @@
         render();
       };
     }
+
+    container.querySelectorAll('[data-toggle-hide-eq]').forEach((btn) => {
+      btn.onclick = () => {
+        const eqId = btn.dataset.toggleHideEq;
+        const eq = allEqs.find((e) => e.id === eqId);
+        const nextHidden = !isEqHidden(plant.id, eq);
+        setEqHidden(plant.id, eqId, nextHidden);
+        showToast(nextHidden ? '🙈 Equipo oculto en Visita y Tendencias' : '👁️ Equipo visible nuevamente');
+        render();
+      };
+    });
 
     container.querySelectorAll('[data-move-eq]').forEach((btn) => {
       btn.onclick = () => {
@@ -1526,6 +1906,7 @@
         const dirtyO = loadDirtyOrders();
         dirtyO[plant.id] = ids;
         saveDirtyOrders(dirtyO);
+        updateHeader();
         render();
       };
     });
@@ -1547,6 +1928,33 @@
       };
     });
 
+    // Remove/hide default parameter for this equipment
+    container.querySelectorAll('[data-hide-param]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const eqId = btn.dataset.hideParam;
+        const fid = btn.dataset.fid;
+        const map = loadHiddenParamsMap();
+        const arr = new Set(map[eqId] || []);
+        arr.add(fid);
+        map[eqId] = [...arr];
+        saveHiddenParamsMap(map);
+        showToast('Parámetro ocultado para este equipo');
+        render();
+      };
+    });
+
+    container.querySelectorAll('[data-restore-params]').forEach((btn) => {
+      btn.onclick = () => {
+        const eqId = btn.dataset.restoreParams;
+        const map = loadHiddenParamsMap();
+        delete map[eqId];
+        saveHiddenParamsMap(map);
+        showToast('✓ Parámetros restaurados');
+        render();
+      };
+    });
+
     container.querySelectorAll('[data-eq-field]').forEach((el) => {
       const handler = (e) => {
         const eqId = el.dataset.eqField;
@@ -1554,7 +1962,7 @@
         draft.equipos[eqId].vals[fid] = e.target.value;
         saveDraft(plant.id);
         // Live visual limit highlight without full re-render
-        const eq = eqs.find((x) => x.id === eqId);
+        const eq = allEqs.find((x) => x.id === eqId);
         const fam = familyForTipo(eq?.tipo);
         const fDef = (CORE_TEMPLATES[fam] || []).find((x) => x.id === fid);
         if (fDef?.labKey && eq?.limites[fDef.labKey]) {
@@ -1566,6 +1974,10 @@
             wrap.style.background = st === 'bad' ? '#fff5f5' : '#fff';
           }
         }
+        // Live Approach update for towers, condensers & chillers
+        if (fid === 'tempFria' || fid === 'tempCal' || fid === 'tempLwt' || fid === 'tempRef') {
+          updateLiveApproachBoxes(container, allEqs, draft);
+        }
       };
       el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', handler);
     });
@@ -1574,6 +1986,7 @@
       el.onchange = (e) => {
         draft.equipos[el.dataset.eqUnit].units[el.dataset.fid] = e.target.value;
         saveDraft(plant.id);
+        updateLiveApproachBoxes(container, allEqs, draft);
       };
     });
 
@@ -1609,10 +2022,16 @@
       };
     });
 
-    // Bind dosing
+    // Bind dosing (Carrera, Frecuencia + editable units)
     container.querySelectorAll('[data-dosif-idx]').forEach((el) => {
       el.oninput = (e) => {
         draft.dosificacion[Number(el.dataset.dosifIdx)][el.dataset.dfield] = e.target.value;
+        saveDraft(plant.id);
+      };
+    });
+    container.querySelectorAll('[data-dosif-unit]').forEach((el) => {
+      el.onchange = (e) => {
+        draft.dosificacion[Number(el.dataset.dosifUnit)][el.dataset.dufield] = e.target.value;
         saveDraft(plant.id);
       };
     });
@@ -1625,19 +2044,55 @@
     });
     document.getElementById('addDosifBtn').onclick = () => {
       const nextNum = draft.dosificacion.length + 1;
-      draft.dosificacion.push({ sistema: `Tanque químicos ${nextNum}`, nivel: '', bomba: '', refNivel: '', refBomba: '' });
+      draft.dosificacion.push({
+        sistema: `Tanque químicos ${nextNum}`, nivel: '',
+        carrera: '', uCarrera: '%', frecuencia: '', uFrecuencia: '%',
+        refNivel: '', refBomba: '',
+      });
       saveDraft(plant.id);
       render();
     };
 
-    // Bind inventory
+    // Bind inventory (Hoy + Mínimo mensual)
+    const refreshInvRowHighlight = (idx) => {
+      const item = draft.inventario[idx];
+      const row = container.querySelector(`[data-inv-row="${idx}"]`);
+      if (!row || !item) return;
+      const minN = parseUserNum(item.minimo);
+      const hoyN = parseUserNum(item.hoy);
+      const antN = parseUserNum(item.anterior);
+      const curStock = hoyN !== null ? hoyN : antN;
+      row.classList.toggle('below-min', minN !== null && curStock !== null && curStock < minN);
+    };
     container.querySelectorAll('[data-inv-idx]').forEach((el) => {
       el.oninput = (e) => {
-        draft.inventario[Number(el.dataset.invIdx)].hoy = e.target.value;
+        const idx = Number(el.dataset.invIdx);
+        draft.inventario[idx].hoy = e.target.value;
         saveDraft(plant.id);
+        refreshInvRowHighlight(idx);
       };
     });
-    document.getElementById('addInvBtn').onclick = () => openAddProductModal(draft);
+    container.querySelectorAll('[data-inv-min]').forEach((el) => {
+      el.oninput = (e) => {
+        const idx = Number(el.dataset.invMin);
+        const item = draft.inventario[idx];
+        item.minimo = e.target.value;
+        saveDraft(plant.id);
+        const dirtyInv = loadDirtyInvCfg();
+        if (!dirtyInv[plant.id]) dirtyInv[plant.id] = {};
+        dirtyInv[plant.id][item.producto] = {
+          producto: item.producto,
+          unidad: item.unidad || 'L',
+          minimo: parseUserNum(item.minimo),
+          ultimo: parseUserNum(item.hoy),
+          fecha: draft.fecha,
+        };
+        saveDirtyInvCfg(dirtyInv);
+        updateHeader();
+        refreshInvRowHighlight(idx);
+      };
+    });
+    document.getElementById('addInvBtn').onclick = () => openAddProductModal(draft, plant.id);
 
     // Bind reactivos / pendientes
     document.getElementById('vReactivos').oninput = (e) => { draft.reactivos = e.target.value; saveDraft(plant.id); };
@@ -1646,6 +2101,65 @@
     // Bind actions
     document.getElementById('copyCalendarBtn').onclick = () => openCalendarModal(buildCalendarSummary(plant, eqs, draft));
     document.getElementById('saveVisitBtn').onclick = () => saveCurrentVisit(plant, eqs, draft);
+  }
+
+  function openPastVisitsModal(plant) {
+    const localVisits = loadSavedVisits().filter((v) => v.ubiId === plant.id);
+    const localIds = new Set(localVisits.map((v) => v.id));
+    const remoteVisits = (DATA.remoteVisits || []).filter((v) => v.ubiId === plant.id && !localIds.has(v.id));
+    const seed = DATA.seedVisits[plant.id];
+    const allList = [
+      ...localVisits.map((v) => ({ ...v, _src: v.synced ? 'Sincronizada' : 'Offline local', _cls: v.synced ? 'ok' : 'warn' })),
+      ...remoteVisits.map((v) => ({ ...v, _src: 'BD Sheets', _cls: 'accent' })),
+    ];
+
+    openGenericModal(
+      `🗂️ Visitas anteriores — ${plant.nombre}`,
+      allList.length === 0 && !seed
+        ? `<div style="font-size:13.5px;color:var(--text-muted);text-align:center;padding:12px 0;">Aún no hay visitas registradas para esta planta.</div>`
+        : `
+          ${allList.map((v, i) => `
+            <div style="padding:9px 0;border-bottom:1px solid #edf3f5;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <strong>${fmtDateShort(v.fecha)}</strong>
+                <span class="badge ${v._cls}">${escHtml(v._src)}</span>
+              </div>
+              ${v.atendio ? `<div style="font-size:12px;color:var(--text-muted);">Atendió: ${escHtml(v.atendio)}</div>` : ''}
+              <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-soft btn-sm" data-pv-copy="${i}">📋 Ver / Copiar</button>
+                <button type="button" class="btn btn-soft btn-sm" data-pv-pdf="${i}">📄 PDF</button>
+              </div>
+            </div>`).join('')}
+          ${!allList.length && seed ? `
+            <div style="padding:9px 0;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <strong>${fmtDateShort(seed.fecha)}</strong>
+                <span class="badge accent">Referencia</span>
+              </div>
+              <div style="font-size:12.5px;color:var(--text-muted);margin-top:3px;">
+                ${seed.atendio ? `Atendió: ${escHtml(seed.atendio)} · ` : ''}
+                ${seed.clima ? `${escHtml(seed.clima.cond)}, ${seed.clima.temp} °C` : ''}
+              </div>
+              ${seed.pendientes ? `<div style="font-size:12.5px;margin-top:4px;color:var(--warn-fg);">📌 ${escHtml(seed.pendientes)}</div>` : ''}
+            </div>` : ''}
+        `
+    );
+
+    document.querySelectorAll('[data-pv-copy]').forEach((btn) => {
+      btn.onclick = () => {
+        const v = allList[Number(btn.dataset.pvCopy)];
+        if (v) openCalendarModal(v.summaryText || '(Sin resumen)', v);
+      };
+    });
+    document.querySelectorAll('[data-pv-pdf]').forEach((btn) => {
+      btn.onclick = () => {
+        const v = allList[Number(btn.dataset.pvPdf)];
+        if (v) {
+          closeGenericModal();
+          exportSingleVisitPdf(plant, v.summaryText || '(Sin resumen)', v);
+        }
+      };
+    });
   }
 
   // Automatic Weather via Open-Meteo (free, no API key)
@@ -1667,7 +2181,7 @@
 
     try {
       const coords = await getCoords();
-      const url = `https://api.open-meteo.com/v1/forecast?latitude=${coords.lat.toFixed(4)}&longitude=${coords.lon.toFixed(4)}&current=temperature_2m,relative_humidity_2m,dew_point_2m,weather_code&timezone=auto`;
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${coords.lat.toFixed(4)}&longitude=${coords.lon.toFixed(4)}&current=temperature_2m,relative_humidity_2m,weather_code&timezone=auto`;
       const resp = await fetch(url);
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const data = await resp.json();
@@ -1679,10 +2193,13 @@
       else if (code >= 3) cond = 'Nublado';
       else if (code >= 1) cond = 'Parc. nublado';
 
+      const tVal = Math.round(cur.temperature_2m * 10) / 10;
+      const hVal = Math.round(cur.relative_humidity_2m);
+      const wbVal = calcWetBulbC(tVal, hVal);
       draft.clima.cond = cond;
-      draft.clima.temp = String(Math.round(cur.temperature_2m));
-      draft.clima.hum = String(Math.round(cur.relative_humidity_2m));
-      draft.clima.rocio = String(Math.round(cur.dew_point_2m));
+      draft.clima.temp = String(tVal);
+      draft.clima.hum = String(hVal);
+      draft.clima.bulboHumedo = wbVal !== null ? String(wbVal) : '';
       draft.clima.autoStatus = `Actualizado (${coords.label}) · ${new Date().toLocaleTimeString('es-CR', { hour: '2-digit', minute: '2-digit' })}`;
       if (plantId) saveDraft(plantId);
       showToast('🌤️ Clima cargado automáticamente');
@@ -1738,7 +2255,7 @@
     document.getElementById('extraSearch').oninput = (e) => draw(e.target.value);
   }
 
-  function openAddProductModal(draft) {
+  function openAddProductModal(draft, plantId = state.plantId) {
     const commonProds = [
       ['Vapen 300', 'L'], ['Vapen 320', 'L'], ['Vapen 220', 'L'], ['Vapen 230', 'L'],
       ['Vapen 260', 'L'], ['Vapen 280', 'L'], ['Vapen 210', 'L'], ['Vapen 800', 'L'],
@@ -1752,34 +2269,49 @@
           <label class="field-label">Nombre del producto</label>
           <input type="text" id="newProdName" class="input-text" placeholder="Ej. Vapen 300" />
         </div>
-        <div class="field-group">
-          <label class="field-label">Unidad</label>
-          <select id="newProdUnit" class="input-select">
-            <option value="L">L (litros)</option>
-            <option value="kg">kg (kilogramos)</option>
-            <option value="gal">gal (galones)</option>
-          </select>
+        <div class="form-grid-2">
+          <div class="field-group">
+            <label class="field-label">Unidad</label>
+            <select id="newProdUnit" class="input-select">
+              <option value="L">L (litros)</option>
+              <option value="kg">kg (kilogramos)</option>
+              <option value="gal">gal (galones)</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label class="field-label">Mínimo mensual (opc.)</label>
+            <input type="text" inputmode="decimal" id="newProdMin" class="input-text" placeholder="Ej. 40" />
+          </div>
         </div>
         <button type="button" class="btn btn-primary" style="width:100%;margin-bottom:12px;" id="confirmNewProdBtn">Agregar producto</button>
-        <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);margin-bottom:6px;">O elige un producto frecuente:</div>
+        <div style="font-size:12px;font-weight:700;color:var(--text-muted);margin-bottom:6px;">O elige un producto frecuente:</div>
         <div style="display:flex;flex-wrap:wrap;gap:6px;">
           ${commonProds.map(([p, u]) => `<button type="button" class="chip" data-quick-prod="${escHtml(p)}" data-quick-u="${escHtml(u)}">${escHtml(p)} (${u})</button>`).join('')}
         </div>
       `
     );
 
-    const addIt = (name, unit) => {
+    const addIt = (name, unit, minStr = '') => {
       if (!name.trim()) return;
-      draft.inventario.push({ producto: name.trim(), unidad: unit, anterior: '', historial: [], hoy: '' });
-      saveDraft(state.plantId);
+      const cleanName = name.trim();
+      draft.inventario.push({ producto: cleanName, unidad: unit, anterior: '', minimo: String(minStr || '').trim(), historial: [], hoy: '' });
+      saveDraft(plantId);
+      const minN = parseUserNum(minStr);
+      if (minN !== null) {
+        const dirtyInv = loadDirtyInvCfg();
+        if (!dirtyInv[plantId]) dirtyInv[plantId] = {};
+        dirtyInv[plantId][cleanName] = { producto: cleanName, unidad: unit, minimo: minN, ultimo: null, fecha: draft.fecha };
+        saveDirtyInvCfg(dirtyInv);
+        updateHeader();
+      }
       closeGenericModal();
       render();
     };
 
     document.getElementById('confirmNewProdBtn').onclick = () =>
-      addIt(document.getElementById('newProdName').value, document.getElementById('newProdUnit').value);
+      addIt(document.getElementById('newProdName').value, document.getElementById('newProdUnit').value, document.getElementById('newProdMin').value);
     document.querySelectorAll('[data-quick-prod]').forEach((b) => {
-      b.onclick = () => addIt(b.dataset.quickProd, b.dataset.quickU);
+      b.onclick = () => addIt(b.dataset.quickProd, b.dataset.quickU, document.getElementById('newProdMin').value);
     });
   }
 
@@ -1810,6 +2342,12 @@
         if ((ex.val || '').trim()) parts.push(`${ex.var}: ${ex.val.trim()}${ex.unidad ? ' ' + ex.unidad : ''}`);
       });
 
+      const ap = calcEquipmentApproach(eq, ed, draft.clima);
+      if (ap && ap.ready) {
+        parts.push(`Approach: ${fmtNum(ap.approachC, 1)} °C`);
+        if (ap.rangeC !== null) parts.push(`Rango ΔT: ${fmtNum(ap.rangeC, 1)} °C`);
+      }
+
       if (parts.length || ed.nota.trim()) {
         anyEq = true;
         lines.push(`${eq.nombre}: ${parts.join(' | ')}`);
@@ -1821,12 +2359,17 @@
       lines.push('(Sin lecturas de equipos digitadas aún — completa los campos arriba para verlos aquí)');
     }
 
-    const filledDosif = draft.dosificacion.filter((d) => d.nivel.trim() || d.bomba.trim());
+    const filledDosif = draft.dosificacion.filter((d) =>
+      String(d.nivel || '').trim() || String(d.carrera || '').trim() || String(d.frecuencia || '').trim()
+    );
     if (filledDosif.length) {
       lines.push('');
       lines.push('Químicos y dosificadoras:');
       filledDosif.forEach((d) => {
-        lines.push(`- ${d.sistema || 'Sistema'}: Nivel ${d.nivel || '—'} | Bomba ${d.bomba || '—'}`);
+        const bParts = [];
+        if (String(d.carrera || '').trim()) bParts.push(`Carrera ${String(d.carrera).trim()} ${d.uCarrera || '%'}`);
+        if (String(d.frecuencia || '').trim()) bParts.push(`Frec. ${String(d.frecuencia).trim()} ${d.uFrecuencia || '%'}`);
+        lines.push(`- ${d.sistema || 'Sistema'}: Nivel ${d.nivel || '—'}${bParts.length ? ' | ' + bParts.join(' · ') : ''}`);
       });
     }
 
@@ -1836,7 +2379,8 @@
       lines.push('Inventario:');
       filledInv.forEach((i) => {
         const hist = [...(i.historial || []).slice(-4), i.hoy.trim()].join(' ');
-        lines.push(`${i.producto} (${i.unidad}): ${hist}`);
+        const minTag = String(i.minimo || '').trim() ? ` (Mín: ${String(i.minimo).trim()})` : '';
+        lines.push(`${i.producto} (${i.unidad}): ${hist}${minTag}`);
       });
     }
 
@@ -1853,8 +2397,8 @@
     lines.push(`Verificación conductivímetro L15: ${draft.l15 ? 'Sí' : 'No'}`);
 
     const c = draft.clima;
-    if (c.temp || c.hum || c.rocio) {
-      lines.push(`${c.cond || 'Clima'}, ${c.temp || '—'} °C, humedad ${c.hum || '—'}%, punto de rocío ${c.rocio || '—'} °C`);
+    if (c.temp || c.hum || c.bulboHumedo) {
+      lines.push(`${c.cond || 'Clima'}, ${c.temp || '—'} °C, humedad ${c.hum || '—'}%, bulbo húmedo ${c.bulboHumedo || '—'} °C`);
     }
 
     return lines.join('\n');
@@ -1931,6 +2475,19 @@
           });
         }
       });
+      const ap = calcEquipmentApproach(eq, ed, draft.clima);
+      if (ap && ap.ready) {
+        lecturas.push({
+          eqId: eq.id, eqNombre: eq.nombre, estado: ed.estado || '',
+          param: 'Approach', valor: ap.approachC, unidad: '°C', nota: ap.label || '',
+        });
+        if (ap.rangeC !== null) {
+          lecturas.push({
+            eqId: eq.id, eqNombre: eq.nombre, estado: ed.estado || '',
+            param: 'Rango ΔT', valor: ap.rangeC, unidad: '°C', nota: '',
+          });
+        }
+      }
       if (!lecturas.some((x) => x.eqId === eq.id) && (ed.nota || '').trim()) {
         lecturas.push({
           eqId: eq.id, eqNombre: eq.nombre, estado: ed.estado || '',
@@ -1945,7 +2502,15 @@
       const numHoy = parseUserNum(hoyVal);
       const ultimo = hoyVal !== '' ? (numHoy !== null ? numHoy : hoyVal) : i.anterior;
       const historial = hoyVal !== '' ? [...(i.historial || []), ultimo].slice(-6) : i.historial || [];
-      return { producto: i.producto, unidad: i.unidad, anterior: i.anterior, ultimo, historial };
+      return {
+        producto: i.producto,
+        unidad: i.unidad,
+        anterior: i.anterior,
+        minimo: String(i.minimo || '').trim(),
+        hoy: hoyVal,
+        ultimo,
+        historial,
+      };
     });
 
     const record = {
@@ -1959,7 +2524,10 @@
       dosificacion: draft.dosificacion.map((d) => ({
         sistema: d.sistema,
         nivel: d.nivel || d.refNivel || '',
-        bomba: d.bomba || d.refBomba || '',
+        carrera: d.carrera || '',
+        uCarrera: d.uCarrera || '%',
+        frecuencia: d.frecuencia || '',
+        uFrecuencia: d.uFrecuencia || '%',
       })),
       inventario: nextInv,
       equiposRef,
@@ -2073,12 +2641,16 @@
       </div>
 
       <div class="section-title">
-        <span>🔧 Equipos prestados por VAPENSA (${loansAll.length})</span>
-        <span style="font-size:10.5px;font-weight:600;color:var(--text-muted);">Corte 30 sep 26</span>
+        <span>🔧 Equipos prestados (${loansAll.length})</span>
+        ${loansAll.length ? `
+          <div style="display:flex;gap:5px;">
+            <button type="button" class="btn btn-soft btn-sm" id="copyLoansBtn">📋 Copiar</button>
+            <button type="button" class="btn btn-soft btn-sm" id="pdfLoansBtn">📄 PDF</button>
+          </div>` : ''}
       </div>
       <div class="card">
         ${loansAll.length === 0
-          ? `<div style="color:var(--text-muted);font-size:12.5px;">Sin equipos en calidad de préstamo registrados para esta planta.</div>`
+          ? `<div style="color:var(--text-muted);font-size:13px;">Sin equipos en calidad de préstamo registrados para esta planta.</div>`
           : `
             <div class="loan-summary">
               <div class="loan-kpi">
@@ -2090,13 +2662,13 @@
                 <div class="loan-kpi-lbl">Verificados</div>
               </div>
               <div class="loan-kpi">
-                <div class="loan-kpi-val" style="font-size:12px;">${fmtColones(totalValorLoans)}</div>
+                <div class="loan-kpi-val" style="font-size:13px;">${fmtColones(totalValorLoans)}</div>
                 <div class="loan-kpi-lbl">Valor ref.</div>
               </div>
             </div>
 
             ${loansAll.length > 3 ? `
-              <input type="search" id="loanSearchInput" class="input-text" style="font-size:12.5px;padding:7px 9px;margin-bottom:7px;"
+              <input type="search" id="loanSearchInput" class="input-text" style="font-size:13.5px;padding:7px 9px;margin-bottom:7px;"
                 value="${escHtml(state.loanSearch)}" placeholder="Buscar por equipo, # de serie o quién recibió..." />
               <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px;">
                 <button type="button" class="chip ${state.loanFilter === 'ALL' ? 'active' : ''}" data-loan-filter="ALL">Todos (${loansAll.length})</button>
@@ -2107,34 +2679,43 @@
             ` : ''}
 
             ${visibleLoans.length === 0
-              ? `<div style="font-size:12.5px;color:var(--text-muted);padding:8px 0;text-align:center;">Sin coincidencias para ese filtro.</div>`
+              ? `<div style="font-size:13px;color:var(--text-muted);padding:8px 0;text-align:center;">Sin coincidencias para ese filtro.</div>`
               : visibleLoans.map((l) => {
                   const chk = getLoanState(l);
+                  const isExp = Boolean(state.expandedLoans[l.id]);
+                  const stIcon = chk.status === 'ok'
+                    ? `<span style="color:var(--ok-fg);font-weight:800;">✓</span>`
+                    : chk.status === 'bad'
+                    ? `<span style="color:var(--bad-fg);font-weight:800;">⚠</span>`
+                    : '';
                   return `
-                    <div class="loan-card">
-                      <div class="loan-top">
-                        <div class="loan-title">${escHtml(l.equipo)}</div>
-                        <div style="display:flex;gap:4px;flex-shrink:0;">
-                          ${l.cond ? `<span class="badge neutral">${escHtml(l.cond)}</span>` : ''}
-                          ${chk.status === 'ok' ? `<span class="badge ok">✓ En planta</span>` : ''}
-                          ${chk.status === 'bad' ? `<span class="badge bad">⚠ No ubicado</span>` : ''}
-                        </div>
-                      </div>
-                      <div class="loan-meta">
-                        <span>Serie: <span class="loan-serie">${escHtml(l.serie || 'Sin serie')}</span></span>
-                        <span>📅 ${fmtDateShort(l.fecha)}</span>
-                        ${l.valor ? `<span>${fmtColones(l.valor)}</span>` : ''}
-                      </div>
-                      <div class="loan-meta">
-                        ${l.recibio ? `<span>👤 Recibió: <b>${escHtml(l.recibio)}</b></span>` : ''}
-                        ${l.entrego ? `<span>Entregó: ${escHtml(l.entrego)}</span>` : ''}
-                      </div>
-                      ${chk.nota ? `<div class="loan-note-box">📝 ${escHtml(chk.nota)}</div>` : ''}
-                      <div class="loan-actions">
-                        <button type="button" class="loan-btn ${chk.status === 'ok' ? 'active-ok' : ''}" data-loan-status="${escHtml(l.id)}" data-val="ok">✓ En planta</button>
-                        <button type="button" class="loan-btn ${chk.status === 'bad' ? 'active-bad' : ''}" data-loan-status="${escHtml(l.id)}" data-val="bad">⚠ No ubicado</button>
-                        <button type="button" class="loan-btn" data-loan-note="${escHtml(l.id)}">📝 ${chk.nota ? 'Editar nota' : 'Nota'}</button>
-                      </div>
+                    <div class="loan-card" style="padding:2px 0;">
+                      <button type="button" class="loan-acc-head" data-toggle-loan="${escHtml(l.id)}">
+                        <span class="loan-title">${escHtml(l.equipo)}</span>
+                        <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;color:var(--accent);font-weight:800;">
+                          ${stIcon}
+                          <span>${isExp ? '▴' : '▾'}</span>
+                        </span>
+                      </button>
+                      ${isExp ? `
+                        <div class="loan-acc-body">
+                          <div class="loan-meta">
+                            <span><b>Serie:</b> <span class="loan-serie">${escHtml(l.serie || 'Sin serie')}</span></span>
+                            <span>📅 ${fmtDateShort(l.fecha)}</span>
+                            ${l.cond ? `<span>Condición: <b>${escHtml(l.cond)}</b></span>` : ''}
+                            ${l.valor ? `<span>Valor: ${fmtColones(l.valor)}</span>` : ''}
+                          </div>
+                          <div class="loan-meta">
+                            ${l.recibio ? `<span>👤 Recibió: <b>${escHtml(l.recibio)}</b></span>` : ''}
+                            ${l.entrego ? `<span>Entregó: ${escHtml(l.entrego)}</span>` : ''}
+                          </div>
+                          ${chk.nota ? `<div class="loan-note-box">📝 ${escHtml(chk.nota)}</div>` : ''}
+                          <div class="loan-actions">
+                            <button type="button" class="loan-btn ${chk.status === 'ok' ? 'active-ok' : ''}" data-loan-status="${escHtml(l.id)}" data-val="ok">✓ En planta</button>
+                            <button type="button" class="loan-btn ${chk.status === 'bad' ? 'active-bad' : ''}" data-loan-status="${escHtml(l.id)}" data-val="bad">⚠ No ubicado</button>
+                            <button type="button" class="loan-btn" data-loan-note="${escHtml(l.id)}">📝 ${chk.nota ? 'Editar nota' : 'Nota'}</button>
+                          </div>
+                        </div>` : ''}
                     </div>`;
                 }).join('')}
 
@@ -2153,8 +2734,8 @@
         <div class="card" style="background:#f8fbfc;border-style:dashed;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <div>
-              <div style="font-weight:800;font-size:12.5px;color:var(--primary);">🚗 Equipos a nombre de Carlos Coy (${custodia.length})</div>
-              <div style="font-size:11px;color:var(--text-muted);">En custodia / tránsito según Excel de Mantenimiento</div>
+              <div style="font-weight:800;font-size:13px;color:var(--primary);">🚗 Equipos a nombre de Carlos Coy (${custodia.length})</div>
+              <div style="font-size:11.5px;color:var(--text-muted);">En custodia / tránsito según Excel de Mantenimiento</div>
             </div>
             <button type="button" class="btn btn-soft btn-sm" id="toggleCustodiaBtn">${state.showCustodia ? 'Ocultar' : 'Ver'}</button>
           </div>
@@ -2175,49 +2756,29 @@
             </div>` : ''}
         </div>` : ''}
 
-      <div class="section-title"><span>Bitácora de visitas (${localVisits.length + (seed ? 1 : 0)})</span></div>
-      <div class="card">
-        ${localVisits.map((v, i) => `
-          <div style="padding:8px 0;border-bottom:1px solid #edf3f5;">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <strong>${fmtDateShort(v.fecha)}</strong>
-              <span class="badge ${v.synced ? 'ok' : 'warn'}">${v.synced ? '✓ Sincronizada' : '⏳ Offline local'}</span>
-            </div>
-            ${v.atendio ? `<div style="font-size:11.5px;color:var(--text-muted);">Atendió: ${escHtml(v.atendio)}</div>` : ''}
-            <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-soft btn-sm" data-copy-saved="${i}">📋 Ver / Copiar Calendar</button>
-              <button type="button" class="btn btn-soft btn-sm" data-pdf-saved="${i}">📄 PDF</button>
-            </div>
-          </div>
-        `).join('')}
-
-        ${seed ? `
-          <div style="padding:8px 0;">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <strong>${fmtDateShort(seed.fecha)}</strong>
-              <span class="badge accent">Referencia Calendar</span>
-            </div>
-            <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">
-              ${seed.atendio ? `Atendió: ${escHtml(seed.atendio)} · ` : ''}
-              ${seed.clima ? `${escHtml(seed.clima.cond)}, ${seed.clima.temp} °C` : ''}
-            </div>
-            ${seed.pendientes ? `<div style="font-size:12px;margin-top:4px;color:var(--warn-fg);">📌 ${escHtml(seed.pendientes)}</div>` : ''}
-          </div>` : ''}
-
-        ${!localVisits.length && !seed ? `<div style="font-size:12.5px;color:var(--text-muted);">Aún no hay visitas guardadas para esta planta en el prototipo.</div>` : ''}
+      <div class="section-title">
+        <span>Equipos y especificaciones (${eqs.length})</span>
+        <div style="display:flex;gap:5px;">
+          <button type="button" class="btn btn-soft btn-sm" id="addClientEqBtn">+ Nuevo</button>
+          <button type="button" class="btn btn-soft btn-sm" id="copySpecsBtn">📋 Copiar</button>
+          <button type="button" class="btn btn-soft btn-sm" id="pdfSpecsBtn">📄 PDF</button>
+        </div>
       </div>
-
-      <div class="section-title"><span>Equipos y especificaciones (${eqs.length})</span></div>
       <div class="card">
-        ${eqs.map((e) => `
-          <div style="padding:7px 0;border-bottom:1px solid #edf3f5;">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <strong style="color:var(--primary);font-size:13px;">${escHtml(e.nombre)}</strong>
-              <span class="badge neutral">${escHtml(e.tipo || '—')}</span>
+        ${eqs.length === 0
+          ? `<div style="color:var(--text-muted);font-size:13px;">Sin equipos registrados. Toca <b>+ Nuevo</b> para agregar uno.</div>`
+          : eqs.map((e) => `
+          <div style="padding:9px 0;border-bottom:1px solid #edf3f5;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <strong style="color:var(--primary);font-size:14px;">${escHtml(e.nombre)}${isEqHidden(plant.id, e) ? ' <span class="badge neutral" style="font-size:10px;">Oculto</span>' : ''}</strong>
+              <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+                <span class="badge neutral">${escHtml(e.tipo || '—')}</span>
+                <button type="button" class="btn btn-soft btn-sm" style="padding:4px 8px;" data-edit-eq="${escHtml(e.id)}">✏️</button>
+              </div>
             </div>
-            ${(e.marca || e.modelo) ? `<div style="font-size:11.5px;color:var(--text-muted);">${escHtml(e.marca)} ${escHtml(e.modelo)}</div>` : ''}
-            ${e.notas ? `<div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">${escHtml(e.notas)}</div>` : ''}
-            ${e.specs?.length ? `<div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px;">
+            ${(e.marca || e.modelo) ? `<div style="font-size:12.5px;color:var(--text-muted);margin-top:2px;">${escHtml(e.marca)} ${escHtml(e.modelo)}</div>` : ''}
+            ${e.notas ? `<div style="font-size:12.5px;color:var(--text-muted);margin-top:2px;">${escHtml(e.notas)}</div>` : ''}
+            ${e.specs?.length ? `<div style="margin-top:5px;display:flex;flex-wrap:wrap;gap:4px;">
               ${e.specs.map((s) => `<span class="extra-pill">${escHtml(s.campo)}: <b>${escHtml(s.valor)} ${escHtml(s.unidad)}</b></span>`).join('')}
             </div>` : ''}
           </div>
@@ -2315,17 +2876,39 @@
       };
     });
 
-    container.querySelectorAll('[data-copy-saved]').forEach((btn) => {
+    container.querySelectorAll('[data-toggle-loan]').forEach((btn) => {
       btn.onclick = () => {
-        const v = localVisits[Number(btn.dataset.copySaved)];
-        if (v) openCalendarModal(v.summaryText, v);
+        const id = btn.dataset.toggleLoan;
+        state.expandedLoans[id] = !state.expandedLoans[id];
+        render();
       };
     });
 
-    container.querySelectorAll('[data-pdf-saved]').forEach((btn) => {
+    const copyLoansBtn = document.getElementById('copyLoansBtn');
+    if (copyLoansBtn) {
+      copyLoansBtn.onclick = () => copyToClipboard(buildLoansText(plant, loansAll, getLoanState));
+    }
+    const pdfLoansBtn = document.getElementById('pdfLoansBtn');
+    if (pdfLoansBtn) {
+      pdfLoansBtn.onclick = () => exportClientPdf(plant, { contacts: false, loans: true, visits: false, specs: false });
+    }
+
+    const addClientEqBtn = document.getElementById('addClientEqBtn');
+    if (addClientEqBtn) {
+      addClientEqBtn.onclick = () => openEquipmentEditorModal(plant, null);
+    }
+    const copySpecsBtn = document.getElementById('copySpecsBtn');
+    if (copySpecsBtn) {
+      copySpecsBtn.onclick = () => copyToClipboard(buildSpecsText(plant, eqs));
+    }
+    const pdfSpecsBtn = document.getElementById('pdfSpecsBtn');
+    if (pdfSpecsBtn) {
+      pdfSpecsBtn.onclick = () => exportClientPdf(plant, { contacts: false, loans: false, visits: false, specs: true });
+    }
+    container.querySelectorAll('[data-edit-eq]').forEach((btn) => {
       btn.onclick = () => {
-        const v = localVisits[Number(btn.dataset.pdfSaved)];
-        if (v) exportSingleVisitPdf(plant, v.summaryText, v);
+        const eqObj = eqs.find((x) => x.id === btn.dataset.editEq);
+        if (eqObj) openEquipmentEditorModal(plant, eqObj);
       };
     });
 
@@ -2359,8 +2942,214 @@
     });
   }
 
+  function buildLoansText(plant, loansAll, getLoanState) {
+    const lines = [];
+    lines.push(`${plant.nombre} — Equipos prestados por VAPENSA (${loansAll.length})`);
+    const totalVal = loansAll.reduce((a, b) => a + (Number(b.valor) || 0), 0);
+    if (totalVal > 0) lines.push(`Valor ref. total: ${fmtColones(totalVal)}`);
+    lines.push('');
+    loansAll.forEach((l, i) => {
+      const chk = getLoanState(l);
+      const st = chk.status === 'ok' ? ' [✓ En planta]' : chk.status === 'bad' ? ' [⚠ No ubicado]' : '';
+      const meta = [
+        l.serie ? `Serie: ${l.serie}` : '',
+        l.fecha ? `Fecha: ${l.fecha}` : '',
+        l.cond || '',
+        l.recibio ? `Recibió: ${l.recibio}` : '',
+      ].filter(Boolean).join(' · ');
+      lines.push(`${i + 1}. ${l.equipo}${st}`);
+      if (meta) lines.push(`   ${meta}`);
+      if (chk.nota) lines.push(`   Nota: ${chk.nota}`);
+    });
+    return lines.join('\n');
+  }
+
+  function buildSpecsText(plant, eqs) {
+    const lines = [];
+    lines.push(`${plant.nombre} — Equipos y especificaciones (${eqs.length})`);
+    lines.push('');
+    eqs.forEach((e, i) => {
+      const bm = [e.marca, e.modelo].filter(Boolean).join(' ');
+      lines.push(`${i + 1}. ${e.nombre} (${e.tipo || 'Equipo'})${bm ? ' — ' + bm : ''}`);
+      if (e.specs && e.specs.length) {
+        lines.push('   ' + e.specs.map((s) => `${s.campo}: ${s.valor}${s.unidad ? ' ' + s.unidad : ''}`).join(' | '));
+      }
+      if (e.notas) lines.push(`   Notas: ${e.notas}`);
+    });
+    return lines.join('\n');
+  }
+
+  function openEquipmentEditorModal(plant, eqOrNull) {
+    const isNew = !eqOrNull;
+    const eq = eqOrNull || {
+      id: '',
+      nombre: '',
+      tipo: 'Caldera',
+      marca: '',
+      modelo: '',
+      notas: '',
+      oculto: false,
+      specs: [],
+    };
+    const workSpecs = (eq.specs || []).map((s) => ({ campo: s.campo || '', valor: s.valor || '', unidad: s.unidad || '' }));
+    const tipoOpts = TIPO_EQUIPO_CATALOG.includes(eq.tipo) ? TIPO_EQUIPO_CATALOG : [eq.tipo, ...TIPO_EQUIPO_CATALOG];
+
+    openGenericModal(
+      isNew ? `+ Nuevo equipo — ${plant.nombre}` : `✏️ Editar equipo — ${eq.nombre}`,
+      `
+        <div class="field-group">
+          <label class="field-label">Nombre del equipo *</label>
+          <input type="text" id="edEqNombre" class="input-text" value="${escHtml(eq.nombre)}" placeholder="Ej. Caldera 3, Torre enfriamiento Sur..." />
+        </div>
+        <div class="field-group">
+          <label class="field-label">Tipo de equipo</label>
+          <select id="edEqTipo" class="input-select">
+            ${tipoOpts.map((t) => `<option value="${escHtml(t)}" ${t === eq.tipo ? 'selected' : ''}>${escHtml(t)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-grid-2">
+          <div class="field-group">
+            <label class="field-label">Marca</label>
+            <input type="text" id="edEqMarca" class="input-text" value="${escHtml(eq.marca || '')}" placeholder="Ej. Cleaver Brooks" />
+          </div>
+          <div class="field-group">
+            <label class="field-label">Modelo</label>
+            <input type="text" id="edEqModelo" class="input-text" value="${escHtml(eq.modelo || '')}" placeholder="Ej. CB-200" />
+          </div>
+        </div>
+        <div class="field-group">
+          <label class="field-label">Notas técnicas</label>
+          <input type="text" id="edEqNotas" class="input-text" value="${escHtml(eq.notas || '')}" placeholder="Ubicación, observaciones..." />
+        </div>
+        <label class="pdf-opt-row" style="margin-bottom:10px;">
+          <input type="checkbox" id="edEqOculto" ${isEqHidden(plant.id, eq) ? 'checked' : ''} />
+          <span>Ocultar en pestañas Visita y Tendencias</span>
+        </label>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;margin:10px 0 6px;">
+          <strong style="font-size:13px;color:var(--primary);">Especificaciones técnicas</strong>
+          <button type="button" class="btn btn-soft btn-sm" id="addSpecRowBtn">+ Especificación</button>
+        </div>
+        <div id="edSpecsList"></div>
+
+        <div class="action-bar">
+          <button type="button" class="btn btn-soft" id="cancelEqEditBtn">Cancelar</button>
+          <button type="button" class="btn btn-primary" id="saveEqEditBtn">💾 Guardar equipo</button>
+        </div>
+      `
+    );
+
+    const drawSpecs = () => {
+      const box = document.getElementById('edSpecsList');
+      if (!workSpecs.length) {
+        box.innerHTML = `<div style="font-size:12.5px;color:var(--text-muted);padding:4px 0 8px;">Sin especificaciones agregadas (ej. Capacidad, Presión, Combustible).</div>`;
+        return;
+      }
+      box.innerHTML = workSpecs.map((sp, idx) => `
+        <div style="display:grid;grid-template-columns:1.1fr 0.9fr 0.65fr auto;gap:5px;align-items:center;margin-bottom:6px;">
+          <input type="text" class="input-text" style="padding:6px 7px;font-size:13px;" value="${escHtml(sp.campo)}" placeholder="Campo" data-sp-idx="${idx}" data-sp-f="campo" />
+          <input type="text" class="input-text" style="padding:6px 7px;font-size:13px;" value="${escHtml(sp.valor)}" placeholder="Valor" data-sp-idx="${idx}" data-sp-f="valor" />
+          <input type="text" class="input-text" style="padding:6px 7px;font-size:13px;" value="${escHtml(sp.unidad)}" placeholder="Unid." data-sp-idx="${idx}" data-sp-f="unidad" />
+          <button type="button" class="rm-param-btn" data-sp-del="${idx}" title="Quitar">✕</button>
+        </div>
+      `).join('');
+
+      box.querySelectorAll('[data-sp-idx]').forEach((inp) => {
+        inp.oninput = (e) => { workSpecs[Number(inp.dataset.spIdx)][inp.dataset.spF] = e.target.value; };
+      });
+      box.querySelectorAll('[data-sp-del]').forEach((b) => {
+        b.onclick = () => { workSpecs.splice(Number(b.dataset.spDel), 1); drawSpecs(); };
+      });
+    };
+
+    drawSpecs();
+    document.getElementById('addSpecRowBtn').onclick = () => {
+      workSpecs.push({ campo: '', valor: '', unidad: '' });
+      drawSpecs();
+    };
+    document.getElementById('cancelEqEditBtn').onclick = closeGenericModal;
+    document.getElementById('saveEqEditBtn').onclick = async () => {
+      const nombre = (document.getElementById('edEqNombre').value || '').trim();
+      if (!nombre) {
+        showToast('Escribe el nombre del equipo');
+        return;
+      }
+      const tipo = document.getElementById('edEqTipo').value || 'Otro';
+      const marca = (document.getElementById('edEqMarca').value || '').trim();
+      const modelo = (document.getElementById('edEqModelo').value || '').trim();
+      const notas = (document.getElementById('edEqNotas').value || '').trim();
+      const oculto = document.getElementById('edEqOculto').checked;
+      const cleanSpecs = workSpecs
+        .map((s) => ({ campo: (s.campo || '').trim(), valor: (s.valor || '').trim(), unidad: (s.unidad || '').trim() }))
+        .filter((s) => s.campo && s.valor);
+
+      if (!DATA.equipos[plant.id]) DATA.equipos[plant.id] = [];
+      let eqId = eq.id;
+      if (isNew) {
+        eqId = 'TMP_' + Date.now();
+        const newObj = {
+          id: eqId,
+          nombre,
+          tipo,
+          marca,
+          modelo,
+          notas,
+          orden: DATA.equipos[plant.id].length + 1,
+          oculto,
+          specs: cleanSpecs,
+          limites: {},
+        };
+        DATA.equipos[plant.id].push(newObj);
+        DATA.meta.totalEquipos = (DATA.meta.totalEquipos || 0) + 1;
+      } else {
+        const target = DATA.equipos[plant.id].find((x) => x.id === eqId);
+        if (target) {
+          target.nombre = nombre;
+          target.tipo = tipo;
+          target.marca = marca;
+          target.modelo = modelo;
+          target.notas = notas;
+          target.oculto = oculto;
+          target.specs = cleanSpecs;
+        }
+      }
+
+      // Update local hidden list if changed
+      const map = loadHiddenEqsMap();
+      const hSet = new Set(getPlantHiddenIds(plant.id));
+      if (oculto) hSet.add(eqId);
+      else hSet.delete(eqId);
+      map[plant.id] = [...hSet];
+      saveHiddenEqsMap(map);
+
+      // Persist updated DATA offline
+      try { await idbSet('bd_operativa', DATA); } catch {}
+
+      // Queue for Google Sheets sync (dedup by eqId)
+      const queue = loadDirtyEqEdits().filter((op) => op.id !== eqId);
+      queue.push({
+        clientOpId: 'EQOP_' + Date.now(),
+        ubiId: plant.id,
+        id: eqId,
+        isNew: isNew || eqId.startsWith('TMP_'),
+        nombre,
+        tipo,
+        marca,
+        modelo,
+        notas,
+        oculto,
+        specs: cleanSpecs,
+      });
+      saveDirtyEqEdits(queue);
+
+      closeGenericModal();
+      showToast(isNew ? '✓ Equipo creado offline (sincroniza para subirlo a BD)' : '✓ Equipo actualizado offline');
+      render();
+    };
+  }
+
   // =========================================================================
-  // PRIVATE COMMERCIAL MODULE (PIN-PROTECTED, HIDDEN BY DEFAULT)
+  // PRIVATE COMMERCIAL MODULE (PIN-PROTECTED, HIDDEN BY DEFAULT, OFFLINE-READY)
   // =========================================================================
   function fmtMonthShort(ym) {
     if (!ym || !ym.includes('-')) return ym || '—';
@@ -2570,26 +3359,27 @@
           </div>` : ''}
 
         <div style="display:flex;gap:6px;margin-top:9px;">
-          <button type="button" class="btn btn-primary btn-sm" id="openRadarBtn" style="flex:1;">📊 Radar real de cartera (37 plantas)</button>
+          <button type="button" class="btn btn-primary btn-sm" id="openRadarBtn" style="flex:1;">📊 Radar de cartera (${Object.keys(COMERCIAL_MEM || {}).length} plantas)${state.comercialOffline ? ' · Offline' : ''}</button>
         </div>
       </div>`;
   }
 
   function openPinModal() {
     const cfg = loadApiCfg();
-    if (!cfg.url || !cfg.token) {
+    const hasOfflinePin = Boolean(localStorage.getItem(STORAGE_COM_PIN_HASH));
+    if ((!cfg.url || !cfg.token) && !hasOfflinePin) {
       openSyncModal();
       return;
     }
     openGenericModal(
       '🔒 Acceso privado — Seguimiento comercial',
       `
-        <div style="font-size:12.5px;color:var(--text-muted);margin-bottom:10px;">
-          Valida tu PIN contra tu hoja privada <b>BD_Comercial_Privada</b>. Los montos nunca se guardan en el repositorio y se ocultan solos al salir de Cliente.
+        <div style="font-size:13px;color:var(--text-muted);margin-bottom:10px;">
+          Ingresa tu PIN privado. Con señal actualiza desde <b>BD_Comercial_Privada</b> y guarda una copia protegida en este dispositivo para consultarla <b>sin señal</b>. Se oculta automáticamente al salir de Cliente.
         </div>
         <input type="password" inputmode="numeric" maxlength="4" id="comPinInput" class="pin-input" placeholder="••••" autocomplete="off" />
-        <div id="pinErrMsg" style="color:var(--bad-fg);font-size:12px;font-weight:700;text-align:center;min-height:18px;margin-top:5px;"></div>
-        <button type="button" class="btn btn-primary" id="unlockPinBtn" style="width:100%;">🔓 Validar PIN y cargar compras</button>
+        <div id="pinErrMsg" style="color:var(--bad-fg);font-size:12.5px;font-weight:700;text-align:center;min-height:18px;margin-top:5px;"></div>
+        <button type="button" class="btn btn-primary" id="unlockPinBtn" style="width:100%;">🔓 Validar PIN y ver compras</button>
       `
     );
 
@@ -2603,22 +3393,64 @@
       btn.disabled = true;
       btn.textContent = '⏳ Validando PIN...';
       err.textContent = '';
+
+      // 1. Try online first if connected
+      if (navigator.onLine !== false && cfg.url && cfg.token) {
+        try {
+          const u = `${cfg.url}?action=comercial&token=${encodeURIComponent(cfg.token)}&pin=${encodeURIComponent(pin)}`;
+          const resp = await fetch(u);
+          const json = await resp.json();
+          if (!json.ok) {
+            btn.disabled = false;
+            btn.textContent = '🔓 Validar PIN y ver compras';
+            err.textContent = json.error || 'PIN incorrecto';
+            inp.value = '';
+            inp.focus();
+            return;
+          }
+          COMERCIAL_MEM = json.comercial || {};
+          state.comercialOffline = false;
+          state.comercialUnlocked = true;
+          state.selectedComMonthIdx = null;
+          state.tab = 'cliente';
+          try {
+            await idbSet('comercial_offline', COMERCIAL_MEM);
+            localStorage.setItem(STORAGE_COM_PIN_HASH, simplePinHash(pin));
+          } catch {}
+          closeGenericModal();
+          showToast('🔓 Compras actualizadas y guardadas offline');
+          render();
+          return;
+        } catch {
+          // Network failed -> fall through to offline cache
+        }
+      }
+
+      // 2. Offline fallback using cached IndexedDB + PIN hash
       try {
-        const u = `${cfg.url}?action=comercial&token=${encodeURIComponent(cfg.token)}&pin=${encodeURIComponent(pin)}`;
-        const resp = await fetch(u);
-        const json = await resp.json();
-        if (!json.ok) throw new Error(json.error || 'PIN incorrecto');
-        COMERCIAL_MEM = json.comercial || {};
+        const savedHash = localStorage.getItem(STORAGE_COM_PIN_HASH);
+        if (!savedHash) {
+          throw new Error('Sin señal: desbloquea una vez con internet para guardar copia offline.');
+        }
+        if (simplePinHash(pin) !== savedHash) {
+          throw new Error('PIN comercial incorrecto.');
+        }
+        const cachedCom = await idbGet('comercial_offline');
+        if (!cachedCom) {
+          throw new Error('No hay copia offline comercial aún. Conecta a internet una vez.');
+        }
+        COMERCIAL_MEM = cachedCom;
+        state.comercialOffline = true;
         state.comercialUnlocked = true;
         state.selectedComMonthIdx = null;
         state.tab = 'cliente';
         closeGenericModal();
-        showToast('🔓 Compras privadas cargadas');
+        showToast('🔓 Compras cargadas (modo offline)');
         render();
       } catch (e) {
         btn.disabled = false;
-        btn.textContent = '🔓 Validar PIN y cargar compras';
-        err.textContent = e.message || 'Sin señal o PIN incorrecto';
+        btn.textContent = '🔓 Validar PIN y ver compras';
+        err.textContent = e.message || 'PIN incorrecto';
         inp.value = '';
         inp.focus();
       }
@@ -3002,7 +3834,7 @@
     updateHeader();
 
     try {
-      // 1. Push pending offline changes (visits, loan verifications, equipment orders)
+      // 1. Push pending offline changes (eqEdits, visits, loans, orders/hidden, invConfigs)
       const allVisits = loadSavedVisits();
       const pendVisits = allVisits.filter((v) => !v.synced);
       const loanChecks = loadLoanChecks();
@@ -3010,23 +3842,39 @@
         .filter(([, v]) => v && v.dirty)
         .map(([id, v]) => ({ id, status: v.status || '', nota: v.nota || '', checkedAt: v.checkedAt || '' }));
       const dirtyOrders = loadDirtyOrders();
-      const pendOrders = Object.entries(dirtyOrders).map(([ubiId, orderIds]) => ({ ubiId, orderIds }));
+      const pendOrders = Object.entries(dirtyOrders).map(([ubiId, orderIds]) => ({
+        ubiId,
+        orderIds,
+        hiddenIds: getPlantHiddenIds(ubiId),
+      }));
+      const pendEqEdits = loadDirtyEqEdits();
+      const dirtyInvCfg = loadDirtyInvCfg();
+      const pendInvConfigs = Object.entries(dirtyInvCfg).map(([ubiId, prodMap]) => ({
+        ubiId,
+        items: Object.values(prodMap || {}),
+      })).filter((x) => x.items.length > 0);
 
-      if (pendVisits.length || pendLoans.length || pendOrders.length) {
+      if (pendVisits.length || pendLoans.length || pendOrders.length || pendEqEdits.length || pendInvConfigs.length) {
         const postResp = await fetch(cfg.url, {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify({
             token: cfg.token,
             action: 'batch_sync',
+            eqEdits: pendEqEdits,
             visits: pendVisits,
             loans: pendLoans,
             orders: pendOrders,
+            invConfigs: pendInvConfigs,
           }),
         });
         const postJson = await postResp.json();
         if (!postJson.ok) throw new Error(postJson.error || 'Error subiendo cambios');
 
+        if (postJson.eqEditsOk && postJson.eqEditsOk.length) {
+          const okE = new Set(postJson.eqEditsOk);
+          saveDirtyEqEdits(pendEqEdits.filter((op) => !okE.has(op.clientOpId) && !okE.has(op.id)));
+        }
         if (postJson.visitsOk && postJson.visitsOk.length) {
           const okSet = new Set(postJson.visitsOk);
           saveVisitsList(allVisits.map((v) => (okSet.has(v.id) ? { ...v, synced: true } : v)));
@@ -3038,8 +3886,17 @@
           saveLoanChecks(loanChecks);
         }
         if (postJson.ordersOk && postJson.ordersOk.length) {
-          postJson.ordersOk.forEach((u) => delete dirtyOrders[u]);
+          const hMap = loadHiddenEqsMap();
+          postJson.ordersOk.forEach((u) => {
+            delete dirtyOrders[u];
+            delete hMap[u];
+          });
           saveDirtyOrders(dirtyOrders);
+          saveHiddenEqsMap(hMap);
+        }
+        if (postJson.invConfigsOk && postJson.invConfigsOk.length) {
+          postJson.invConfigsOk.forEach((u) => delete dirtyInvCfg[u]);
+          saveDirtyInvCfg(dirtyInvCfg);
         }
       }
 
@@ -3092,8 +3949,9 @@
           </div>
           <div class="card" style="margin-bottom:10px;">
             <div style="font-weight:800;color:var(--primary);margin-bottom:4px;">Pendientes de subir: ${pend.total}</div>
-            <div style="font-size:12px;color:var(--text-muted);">
-              Visitas: <b>${pend.visits}</b> · Equipos prestados: <b>${pend.loans}</b> · Recorridos: <b>${pend.orders}</b>
+            <div style="font-size:12.5px;color:var(--text-muted);">
+              Visitas: <b>${pend.visits}</b> · Prestados: <b>${pend.loans}</b> · Orden/Ocultos: <b>${pend.orders}</b><br/>
+              Equipos/Specs: <b>${pend.eqEdits}</b> · Mín. inventario: <b>${pend.invConfigs}</b>
             </div>
           </div>
           <button type="button" class="btn btn-primary" style="width:100%;margin-bottom:10px;" id="doRealSyncBtn">
@@ -3147,10 +4005,6 @@
   genericModal.onclick = (e) => { if (e.target === genericModal) closeGenericModal(); };
 
   document.getElementById('syncBtn').onclick = openSyncModal;
-  document.getElementById('lockBtn').onclick = () => {
-    if (state.comercialUnlocked) lockCommercial(false);
-    else openPinModal();
-  };
 
   document.querySelectorAll('.nav-btn').forEach((btn) => {
     btn.onclick = () => {
