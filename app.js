@@ -17,6 +17,7 @@
   const STORAGE_HIDDEN_PARAMS = 'vapensa_campo_hidden_params_v1';
   const STORAGE_DIRTY_EQ_EDITS = 'vapensa_campo_dirty_eq_edits_v1';
   const STORAGE_DIRTY_INV_CFG = 'vapensa_campo_dirty_inv_cfg_v1';
+  const STORAGE_DIRTY_CLIENT_EDITS = 'vapensa_campo_dirty_client_edits_v1';
   const STORAGE_COM_PIN_HASH = 'vapensa_campo_com_pin_hash_v1';
   const IDB_NAME = 'vapensa_campo_idb_v1';
 
@@ -158,6 +159,13 @@
   }
   function saveDirtyInvCfg(obj) {
     try { localStorage.setItem(STORAGE_DIRTY_INV_CFG, JSON.stringify(obj)); } catch {}
+  }
+
+  function loadDirtyClientEdits() {
+    try { return JSON.parse(localStorage.getItem(STORAGE_DIRTY_CLIENT_EDITS) || '{}'); } catch { return {}; }
+  }
+  function saveDirtyClientEdits(obj) {
+    try { localStorage.setItem(STORAGE_DIRTY_CLIENT_EDITS, JSON.stringify(obj)); } catch {}
   }
 
   function simplePinHash(pin) {
@@ -787,7 +795,8 @@
     const oCnt = Object.keys(loadDirtyOrders()).length;
     const eCnt = loadDirtyEqEdits().length;
     const iCnt = Object.keys(loadDirtyInvCfg()).length;
-    return { total: vCnt + lCnt + oCnt + eCnt + iCnt, visits: vCnt, loans: lCnt, orders: oCnt, eqEdits: eCnt, invConfigs: iCnt };
+    const cCnt = Object.keys(loadDirtyClientEdits()).length;
+    return { total: vCnt + lCnt + oCnt + eCnt + iCnt + cCnt, visits: vCnt, loans: lCnt, orders: oCnt, eqEdits: eCnt, invConfigs: iCnt, clientEdits: cCnt };
   }
 
   // Header & Sync status
@@ -970,7 +979,7 @@
         <button class="chip ${state.eqFilter === 'ALL' ? 'active' : ''}" data-eqfilter="ALL">Todos (${eqs.length})</button>
         ${badCount > 0 ? `<button class="chip bad-outline ${state.eqFilter === 'BAD' ? 'active' : ''}" data-eqfilter="BAD">🔴 Fuera de rango (${badCount})</button>` : ''}
         ${tipos.map((t) => `<button class="chip ${state.eqFilter === t ? 'active' : ''}" data-eqfilter="${escHtml(t)}">${escHtml(t)}</button>`).join('')}
-        ${hiddenCount > 0 ? `<button class="chip ${state.showHiddenEqs ? 'active' : ''}" id="toggleHiddenTrendBtn">👁️ ${state.showHiddenEqs ? 'Ocultar' : 'Ver'} ${hiddenCount} oculto${hiddenCount > 1 ? 's' : ''}</button>` : ''}
+        ${hiddenCount > 0 ? `<button class="chip ${state.showHiddenEqs ? 'active' : ''}" id="toggleHiddenTrendBtn">${state.showHiddenEqs ? 'Esconder ocultos' : `Ver ocultos (${hiddenCount})`}</button>` : ''}
       </div>
     `;
 
@@ -1510,12 +1519,12 @@
       </div>
       ${state.reorderingVisitEqs ? `
         <div class="proto-strip" style="background:#e6f4f6;border-color:#a5d8e0;color:#0c3a44;">
-          <span>Usa <b>▲ / ▼</b> para el orden de tu recorrido y <b>👁️ / 🙈</b> para ocultar o mostrar equipos en <b>Visita y Tendencias</b>.</span>
+          <span>Usa <b>▲ / ▼</b> para el orden de tu recorrido y <b>Visible / Oculto</b> para mostrar u ocultar equipos en <b>Visita y Tendencias</b>.</span>
         </div>` : ''}
       ${!state.reorderingVisitEqs && hiddenCount > 0 ? `
         <div style="margin-bottom:8px;">
           <button type="button" class="chip ${state.showHiddenEqs ? 'active' : ''}" id="toggleHiddenVisitBtn">
-            👁️ ${state.showHiddenEqs ? 'Ocultar' : 'Mostrar'} ${hiddenCount} equipo${hiddenCount > 1 ? 's' : ''} oculto${hiddenCount > 1 ? 's' : ''}
+            ${state.showHiddenEqs ? 'Esconder ocultos' : `Ver ocultos (${hiddenCount})`}
           </button>
         </div>` : ''}
     `;
@@ -1547,7 +1556,7 @@
               </div>
             </div>
             <div style="display:flex;gap:5px;flex-shrink:0;">
-              <button type="button" class="btn ${hiddenNow ? 'btn-dark' : 'btn-soft'} btn-sm" data-toggle-hide-eq="${escHtml(eq.id)}" title="${hiddenNow ? 'Mostrar equipo' : 'Ocultar equipo'}">${hiddenNow ? '🙈' : '👁️'}</button>
+              <button type="button" class="btn ${hiddenNow ? 'btn-dark' : 'btn-soft'} btn-sm" style="min-width:68px;" data-toggle-hide-eq="${escHtml(eq.id)}" title="${hiddenNow ? 'Mostrar equipo' : 'Ocultar equipo'}">${hiddenNow ? 'Oculto' : 'Visible'}</button>
               <button type="button" class="btn btn-soft btn-sm" data-move-eq="${eqIdx}" data-dir="-1" ${eqIdx === 0 ? 'disabled style="opacity:0.35;cursor:default;"' : ''}>▲</button>
               <button type="button" class="btn btn-soft btn-sm" data-move-eq="${eqIdx}" data-dir="1" ${eqIdx === eqs.length - 1 ? 'disabled style="opacity:0.35;cursor:default;"' : ''}>▼</button>
             </div>
@@ -1885,7 +1894,7 @@
         const eq = allEqs.find((e) => e.id === eqId);
         const nextHidden = !isEqHidden(plant.id, eq);
         setEqHidden(plant.id, eqId, nextHidden);
-        showToast(nextHidden ? '🙈 Equipo oculto en Visita y Tendencias' : '👁️ Equipo visible nuevamente');
+        showToast(nextHidden ? 'Equipo marcado como oculto (Visita y Tendencias)' : 'Equipo visible nuevamente');
         render();
       };
     });
@@ -2602,8 +2611,16 @@
 
     let html = `
       <div class="card">
-        <div style="font-weight:800;font-size:16px;color:var(--primary);">${escHtml(plant.nombre)}</div>
-        <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;">${escHtml(plant.corp)}</div>
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+          <div style="min-width:0;">
+            <div style="font-weight:800;font-size:16px;color:var(--primary);">${escHtml(plant.nombre)}</div>
+            <div style="font-size:12px;color:var(--text-muted);margin-bottom:6px;">${escHtml(plant.corp)}</div>
+          </div>
+          <button type="button" class="btn btn-soft btn-sm" id="editClientDescBtn" title="Editar descripción operativa" style="flex-shrink:0;padding:5px 9px;">✏️</button>
+        </div>
+        ${plant.descripcion
+          ? `<div style="font-size:13px;color:var(--text);background:var(--surface-alt);border-left:3px solid var(--accent);border-radius:6px;padding:6px 9px;margin-bottom:8px;white-space:pre-line;">${escHtml(plant.descripcion)}</div>`
+          : `<div style="margin-bottom:8px;"><button type="button" id="addClientDescLink" style="background:none;border:none;padding:0;color:var(--accent);font-size:12.5px;font-weight:700;cursor:pointer;font-family:inherit;">+ Agregar descripción operativa (capacidad, proceso, habitaciones...)</button></div>`}
         <div style="display:flex;flex-wrap:wrap;gap:6px;">
           <span class="badge accent">📍 ${escHtml(plant.region || '—')}</span>
           ${plant.provincia ? `<span class="badge neutral">${escHtml(plant.provincia)}${plant.canton ? ', ' + escHtml(plant.canton) : ''}</span>` : ''}
@@ -2912,6 +2929,11 @@
       };
     });
 
+    const editDescBtn = document.getElementById('editClientDescBtn');
+    if (editDescBtn) editDescBtn.onclick = () => openClientDescModal(plant);
+    const addDescLink = document.getElementById('addClientDescLink');
+    if (addDescLink) addDescLink.onclick = () => openClientDescModal(plant);
+
     const pdfBtn = document.getElementById('openPdfExportBtn');
     if (pdfBtn) pdfBtn.onclick = () => openPdfExportModal(plant);
 
@@ -2940,6 +2962,36 @@
         render();
       };
     });
+  }
+
+  function openClientDescModal(plant) {
+    openGenericModal(
+      `✏️ Descripción operativa — ${plant.nombre}`,
+      `
+        <div style="font-size:12.5px;color:var(--text-muted);margin-bottom:8px;">
+          Anota datos clave de operación o capacidad de esta planta (ej. <i>«Ingenio · 100 T/h»</i>, <i>«Extractora de aceite · 100 T/día»</i>, <i>«Hotel · 100 habitaciones»</i>). Se guarda en la BD y aparece en el PDF de la ficha del cliente.
+        </div>
+        <textarea id="clientDescInput" class="input-textarea" rows="3" placeholder="Ej. Ingenio procesa 100 T/h, operación 24/7 en zafra...">${escHtml(plant.descripcion || '')}</textarea>
+        <div class="action-bar">
+          <button type="button" class="btn btn-soft" id="cancelClientDescBtn">Cancelar</button>
+          <button type="button" class="btn btn-primary" id="saveClientDescBtn">💾 Guardar</button>
+        </div>
+      `
+    );
+    const inp = document.getElementById('clientDescInput');
+    document.getElementById('cancelClientDescBtn').onclick = closeGenericModal;
+    document.getElementById('saveClientDescBtn').onclick = async () => {
+      const txt = (inp.value || '').trim();
+      plant.descripcion = txt;
+      try { await idbSet('bd_operativa', DATA); } catch {}
+      const dirtyC = loadDirtyClientEdits();
+      dirtyC[plant.id] = txt;
+      saveDirtyClientEdits(dirtyC);
+      closeGenericModal();
+      showToast('✓ Descripción guardada offline');
+      render();
+    };
+    setTimeout(() => inp.focus(), 60);
   }
 
   function buildLoansText(plant, loansAll, getLoanState) {
@@ -3623,10 +3675,11 @@
 
     let body = `
       <div class="pr-title">${escHtml(plant.nombre)}</div>
-      <div style="font-size:11px;color:#475569;margin-bottom:10px;">
+      <div style="font-size:11px;color:#475569;margin-bottom:${plant.descripcion ? '6px' : '10px'};">
         ${escHtml(plant.corp)} · Región: ${escHtml(plant.region || '—')}
         ${plant.provincia ? ` · ${escHtml(plant.provincia)}${plant.canton ? ', ' + escHtml(plant.canton) : ''}` : ''}
       </div>
+      ${plant.descripcion ? `<div style="font-size:10.5px;color:#0f172a;background:#f1f7f9;border-left:3px solid #0b6e79;padding:5px 8px;margin-bottom:10px;white-space:pre-line;"><b>Descripción operativa:</b> ${escHtml(plant.descripcion)}</div>` : ''}
     `;
 
     if (opts.contacts) {
@@ -3853,14 +3906,17 @@
         ubiId,
         items: Object.values(prodMap || {}),
       })).filter((x) => x.items.length > 0);
+      const dirtyClientEdits = loadDirtyClientEdits();
+      const pendClientEdits = Object.entries(dirtyClientEdits).map(([ubiId, descripcion]) => ({ ubiId, descripcion }));
 
-      if (pendVisits.length || pendLoans.length || pendOrders.length || pendEqEdits.length || pendInvConfigs.length) {
+      if (pendVisits.length || pendLoans.length || pendOrders.length || pendEqEdits.length || pendInvConfigs.length || pendClientEdits.length) {
         const postResp = await fetch(cfg.url, {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify({
             token: cfg.token,
             action: 'batch_sync',
+            clientEdits: pendClientEdits,
             eqEdits: pendEqEdits,
             visits: pendVisits,
             loans: pendLoans,
@@ -3870,6 +3926,11 @@
         });
         const postJson = await postResp.json();
         if (!postJson.ok) throw new Error(postJson.error || 'Error subiendo cambios');
+
+        if (postJson.clientEditsOk && postJson.clientEditsOk.length) {
+          postJson.clientEditsOk.forEach((u) => delete dirtyClientEdits[u]);
+          saveDirtyClientEdits(dirtyClientEdits);
+        }
 
         if (postJson.eqEditsOk && postJson.eqEditsOk.length) {
           const okE = new Set(postJson.eqEditsOk);
@@ -3951,7 +4012,7 @@
             <div style="font-weight:800;color:var(--primary);margin-bottom:4px;">Pendientes de subir: ${pend.total}</div>
             <div style="font-size:12.5px;color:var(--text-muted);">
               Visitas: <b>${pend.visits}</b> · Prestados: <b>${pend.loans}</b> · Orden/Ocultos: <b>${pend.orders}</b><br/>
-              Equipos/Specs: <b>${pend.eqEdits}</b> · Mín. inventario: <b>${pend.invConfigs}</b>
+              Equipos/Specs: <b>${pend.eqEdits}</b> · Mín. inv.: <b>${pend.invConfigs}</b> · Clientes: <b>${pend.clientEdits}</b>
             </div>
           </div>
           <button type="button" class="btn btn-primary" style="width:100%;margin-bottom:10px;" id="doRealSyncBtn">
